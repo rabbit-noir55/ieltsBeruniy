@@ -20,6 +20,7 @@ from .telegram_auth import (
     approve_device_request,
     approve_pending_for_chat,
     create_device_request,
+    create_user_from_telegram,
     find_device_request,
     login_or_create_user,
     verify_init_data,
@@ -151,6 +152,19 @@ def webhook(request, secret):
 
         phone = normalize_phone(contact.get('phone_number'))
         user = User.objects.filter(telegram_phone=phone).first() if phone else None
+
+        # Yangi foydalanuvchi ilova orqali kirayotgan bo'lsa va saytda hisobi
+        # bo'lmasa — Telegram tasdiqlagan raqam asosida hisob yaratamiz.
+        if user is None:
+            has_pending_login = TelegramLoginRequest.objects.filter(
+                chat_id=chat_id,
+                approved_at__isnull=True,
+                consumed_at__isnull=True,
+                expires_at__gt=timezone.now(),
+            ).exists()
+            if has_pending_login and from_user.get('id'):
+                user = create_user_from_telegram(from_user, phone=phone)
+
         if user:
             ok, reply = _link_user(user, chat_id, tg_username)
             if ok:

@@ -1382,6 +1382,41 @@ class TelegramLoginTests(APITestCase):
         TELEGRAM_BOT_TOKEN='123:abc',
     )
     @patch('api.telegram.send_message')
+    def test_device_flow_creates_new_user_from_contact(self, _mock_send):
+        code = self.client.post(reverse('telegram_device_start')).data['code']
+        chat_id = 777003
+        tg_from = {'id': chat_id, 'username': 'new_app_user', 'first_name': 'New'}
+
+        self.client.post(
+            reverse('telegram_webhook', args=['secret123']),
+            {'message': {
+                'chat': {'id': chat_id},
+                'from': tg_from,
+                'text': f'/start login_{code}',
+            }},
+            content_type='application/json',
+        )
+        self.client.post(
+            reverse('telegram_webhook', args=['secret123']),
+            {'message': {
+                'chat': {'id': chat_id},
+                'from': tg_from,
+                'contact': {'phone_number': '+998909998877', 'user_id': chat_id},
+            }},
+            content_type='application/json',
+        )
+
+        polled = self.client.get(reverse('telegram_device_poll', args=[code]))
+        self.assertEqual(polled.status_code, 200, polled.data)
+        user = User.objects.get(telegram_id=chat_id)
+        self.assertEqual(user.telegram_phone, '998909998877')
+        self.assertEqual(user.role, User.ROLE_STUDENT)
+
+    @override_settings(
+        TELEGRAM_WEBHOOK_SECRET='secret123',
+        TELEGRAM_BOT_TOKEN='123:abc',
+    )
+    @patch('api.telegram.send_message')
     def test_device_flow_links_by_contact_then_approves(self, _mock_send):
         user = create_test_user('device_phone@test.com')
         user.telegram_phone = '998901112233'

@@ -71,6 +71,37 @@ def verify_init_data(init_data):
     return tg_user
 
 
+def create_user_from_telegram(tg_user, phone=''):
+    """Telegram tasdiqlagan foydalanuvchi uchun yangi sayt hisobi."""
+    tg_id = int(tg_user['id'])
+    existing = User.objects.filter(telegram_id=tg_id).first()
+    if existing:
+        return existing
+
+    base_username = str(tg_user.get('username') or f'tg{tg_id}')[:140]
+    username = base_username
+    counter = 1
+    while User.objects.filter(username=username).exists():
+        username = f'{base_username}{counter}'
+        counter += 1
+
+    email = f'tg{tg_id}@telegram.local'
+    user = User(
+        username=username,
+        email=email,
+        first_name=(tg_user.get('first_name') or '')[:150],
+        last_name=(tg_user.get('last_name') or '')[:150],
+        role=User.ROLE_STUDENT,
+        telegram_id=tg_id,
+        telegram_username=(tg_user.get('username') or '')[:64],
+        telegram_phone=phone or '',
+        linked_at=timezone.now(),
+    )
+    user.set_unusable_password()
+    user.save()
+    return user
+
+
 def login_or_create_user(tg_user):
     """Telegram user uchun sayt hisobini topadi yoki yaratadi."""
     tg_id = int(tg_user['id'])
