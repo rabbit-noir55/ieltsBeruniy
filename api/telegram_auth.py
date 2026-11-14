@@ -76,6 +76,18 @@ def login_or_create_user(tg_user):
     tg_id = int(tg_user['id'])
     user = User.objects.filter(telegram_id=tg_id).first()
 
+    # Saytda username kiritilgan bo'lsa — o'sha hisobga bog'laymiz.
+    if user is None and tg_user.get('username'):
+        candidate = User.objects.filter(
+            telegram_username__iexact=str(tg_user['username'])[:64],
+            telegram_id__isnull=True,
+        ).first()
+        if candidate:
+            candidate.telegram_id = tg_id
+            candidate.linked_at = timezone.now()
+            candidate.save(update_fields=['telegram_id', 'linked_at'])
+            user = candidate
+
     if user is None:
         email = f'tg{tg_id}@telegram.local'
         base_username = f'tg{tg_id}'

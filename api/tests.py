@@ -1318,6 +1318,23 @@ class TelegramLoginTests(APITestCase):
         self.assertEqual(resp.status_code, 401)
 
     @override_settings(TELEGRAM_BOT_TOKEN='123:abc')
+    def test_init_data_links_existing_username(self):
+        existing = create_test_user('tg_username_link@test.com')
+        existing.telegram_username = 'tg_link_me'
+        existing.save(update_fields=['telegram_username'])
+
+        init_data = self._init_data({
+            'id': 909090,
+            'first_name': 'Linked',
+            'username': 'tg_link_me',
+        })
+        resp = self.client.post(reverse('telegram_webapp_login'), {'init_data': init_data})
+        self.assertEqual(resp.status_code, 200, resp.data)
+        existing.refresh_from_db()
+        self.assertEqual(existing.telegram_id, 909090)
+        self.assertEqual(User.objects.filter(telegram_id=909090).count(), 1)
+
+    @override_settings(TELEGRAM_BOT_TOKEN='123:abc')
     def test_expired_init_data_rejected(self):
         import time as _time
 
