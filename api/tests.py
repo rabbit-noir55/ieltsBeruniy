@@ -1264,3 +1264,137 @@ class AdminAITests(APITestCase):
         token, _ = Token.objects.get_or_create(user=student)
         resp = authed_client(token).get(reverse('admin_ai_providers'))
         self.assertEqual(resp.status_code, 403)
+
+
+class TelegramLoginTests(APITestCase):
+    """Telegram initData va device-code login xavfsizligi."""
+
+    def setUp(self):
+        cache.clear()
+
+    def _init_data(self, tg_user, auth_date=None, bot_token='123:abc'):
+        import hashlib
+        import hmac
+        import json as _json
+        import time as _time
+        from urllib.parse import urlencode
+
+        pairs = {
+            'auth_date': str(auth_date or int(_time.time())),
+            'query_id': 'AAHdF6IQAAAAAN0Xoha',
+            'user': _json.dumps(tg_user),
+        }
+        check = "\n".join(f'{k}={v}' for k, v in sorted(pairs.items()))
+        secret = hmac.new(b'WebAppData', bot_token.encode(), hashlib.sha256).digest()
+        digest = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        return urlencode({**pairs, 'hash': digest})
+
+    @override_settings(TELEGRAM_BOT_TOKEN='123:abc')
+    def test_init_data_creates_user_and_logs_in(self):
+        init_data = self._init_data({
+            'id': 424242,
+            'first_name': 'Telegram',
+            'last_name': 'User',
+            'username': 'tg_user',
+        })
+        resp = self.client.post(reverse('telegram_webapp_login'), {
+            'init_data': init_data,
+        })
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertIn('token', resp.data)
+        user = User.objects.get(telegram_id=424242)
+        self.assertEqual(user.role, User.ROLE_STUDENT)
+
+    @override_settings(TELEGRAM_BOT_TOKEN='123:abc')
+    def test_replay_and_bad_hash_rejected(self):
+        init_data = self._init_data({'id': 555, 'first_name': 'A'})
+        first = self.client.post(reverse('telegram_webapp_login'), {'init_data': init_data})
+        self.assertEqual(first.status_code, 200)
+        replay = self.client.post(reverse('telegram_webapp_login'), {'init_data': init_data})
+        self.assertEqual(replay.status_code, 401)
+
+        bad = init_data.replace('hash=', 'hash=0')
+        resp = self.client.post(reverse('telegram_webapp_login'), {'init_data': bad})
+        self.assertEqual(resp.status_code, 401)
+
+    @override_settings(TELEGRAM_BOT_TOKEN='123:abc')
+    def test_expired_init_data_rejected(self):
+        import time as _time
+
+        init_data = self._init_data(
+            {'id': 556, 'first_name': 'A'},
+            auth_date=int(_time.time()) - 7200,
+        )
+        resp = self.client.post(reverse('telegram_webapp_login'), {'init_data': init_data})
+        self.assertEqual(resp.status_code, 401)
+
+    @override_settings(
+        TELEGRAM_WEBHOOK_SECRET='secret123',
+        TELEGRAM_BOT_TOKEN='123:abc',
+    )
+    @patch('api.telegram.send_message')
+    def test_device_flow_approved_by_linked_chat(self, _mock_send):
+        user = create_test_user('device@test.com')
+        user.telegram_id = 777001
+        user.save(update_fields=['telegram_id'])
+
+        started = self.client.post(reverse('telegram_device_start'))
+        self.assertEqual(started.status_code, 200)
+        code = started.data['code']
+        self.assertIn('start=login_', started.data['bot_url'])
+
+        self.client.post(
+            reverse('telegram_webhook', args=['secret123']),
+            {'message': {
+                'chat': {'id': 777001},
+                'from': {'id': 777001, 'username': 'linked'},
+                'text': f'/start login_{code}',
+            }},
+            content_type='application/json',
+        )
+
+        polled = self.client.get(reverse('telegram_device_poll', args=[code]))
+        self.assertEqual(polled.status_code, 200, polled.data)
+        self.assertIn('token', polled.data)
+
+        again = self.client.get(reverse('telegram_device_poll', args=[code]))
+        self.assertEqual(again.status_code, 410)
+
+    @override_settings(
+        TELEGRAM_WEBHOOK_SECRET='secret123',
+        TELEGRAM_BOT_TOKEN='123:abc',
+    )
+    @patch('api.telegram.send_message')
+    def test_device_flow_links_by_contact_then_approves(self, _mock_send):
+        user = create_test_user('device_phone@test.com')
+        user.telegram_phone = '998901112233'
+        user.save(update_fields=['telegram_phone'])
+
+        code = self.client.post(reverse('telegram_device_start')).data['code']
+
+        # 1) /start login_CODE — chat hali bog'lanmagan, contact so'raladi
+        self.client.post(
+            reverse('telegram_webhook', args=['secret123']),
+            {'message': {
+                'chat': {'id': 777002},
+                'from': {'id': 777002, 'username': 'newchat'},
+                'text': f'/start login_{code}',
+            }},
+            content_type='application/json',
+        )
+
+        # 2) contact keladi — telefon orqali bog'lanadi va login tasdiqlanadi
+        self.client.post(
+            reverse('telegram_webhook', args=['secret123']),
+            {'message': {
+                'chat': {'id': 777002},
+                'from': {'id': 777002, 'username': 'newchat'},
+                'contact': {'phone_number': '+998901112233', 'user_id': 777002},
+            }},
+            content_type='application/json',
+        )
+
+        polled = self.client.get(reverse('telegram_device_poll', args=[code]))
+        self.assertEqual(polled.status_code, 200, polled.data)
+        user.refresh_from_db()
+        self.assertEqual(user.telegram_id, 777002)

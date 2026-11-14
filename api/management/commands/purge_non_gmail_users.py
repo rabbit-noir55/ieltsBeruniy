@@ -35,7 +35,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
-        qs = User.objects.exclude(email__iendswith=GMAIL_DOMAIN)
+        qs = User.objects.exclude(email__iendswith=GMAIL_DOMAIN).exclude(
+            telegram_id__isnull=False
+        )
         if not options['all']:
             qs = (
                 qs.exclude(role=User.ROLE_TEACHER)

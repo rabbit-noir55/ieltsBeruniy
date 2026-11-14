@@ -600,3 +600,28 @@ class AIUsage(models.Model):
 
     def __str__(self):
         return f'{self.feature} · {self.provider}/{self.model}'
+
+
+class TelegramLoginRequest(models.Model):
+    """Ilova/brauzerdan Telegram orqali kirish uchun bir martalik kod.
+
+    Kodning o'zi faqat foydalanuvchiga qaytariladi; bazada SHA-256 hash
+    saqlanadi. Telegram bot orqali tasdiqlangach, poll endpoint token beradi.
+    """
+
+    code_hash = models.CharField(max_length=64, unique=True, db_index=True)
+    chat_id = models.BigIntegerField(null=True, blank=True, db_index=True)
+    user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='telegram_login_requests',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    approved_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'TG login {self.created_at:%Y-%m-%d %H:%M}'

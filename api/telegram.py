@@ -9,10 +9,22 @@ from django.db import IntegrityError
 from django.http import JsonResponse
 from django.utils import timezone
 from rest_framework import permissions, status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.response import Response
 
-from .models import User
+from .models import TelegramLoginRequest, User
+from .serializers import UserSerializer
+from .telegram_auth import (
+    DEVICE_CODE_TTL,
+    TelegramAuthError,
+    approve_device_request,
+    approve_pending_for_chat,
+    create_device_request,
+    find_device_request,
+    login_or_create_user,
+    verify_init_data,
+)
+from .throttles import AuthThrottle
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +153,8 @@ def webhook(request, secret):
         user = User.objects.filter(telegram_phone=phone).first() if phone else None
         if user:
             ok, reply = _link_user(user, chat_id, tg_username)
+            if ok:
+                approve_pending_for_chat(chat_id, user)
             send_message(
                 chat_id,
                 reply if not ok else f"{reply}\n\nEndi saytga Telegram orqali kirishingiz mumkin.",
@@ -166,6 +180,8 @@ def webhook(request, secret):
                 user = None
         if user:
             ok, reply = _link_user(user, chat_id, tg_username)
+            if ok:
+                approve_pending_for_chat(chat_id, user)
             send_message(chat_id, reply, button_url=webapp_url() or None)
             return JsonResponse({'ok': True})
 
@@ -180,6 +196,43 @@ def webhook(request, secret):
 
     if text.startswith('/start '):
         payload = text[len('/start '):].strip()
+
+        # Ilova/brauzer uchun bir martalik login kodi
+        if payload.startswith('login_'):
+            raw_code = payload[len('login_'):].strip()
+            login_request = find_device_request(raw_code)
+            if login_request is None:
+                send_message(chat_id, "❌ Kirish kodi topilmadi.")
+            elif login_request.expires_at <= timezone.now():
+                send_message(chat_id, "❌ Kirish kodining muddati tugagan. Ilovada qayta urinib ko'ring.")
+            else:
+                linked_user = User.objects.filter(telegram_id=chat_id).first()
+                if linked_user is None and tg_username:
+                    linked_user = User.objects.filter(
+                        telegram_username=tg_username
+                    ).first()
+                    if linked_user and linked_user.telegram_id not in (None, chat_id):
+                        linked_user = None
+                if linked_user:
+                    ok, _reply = _link_user(linked_user, chat_id, tg_username)
+                    if ok:
+                        approve_device_request(login_request, linked_user, chat_id)
+                        send_message(
+                            chat_id,
+                            '✅ Kirish tasdiqlandi. Ilovaga qaytib davom eting.',
+                        )
+                    else:
+                        send_message(chat_id, _reply)
+                else:
+                    login_request.chat_id = chat_id
+                    login_request.save(update_fields=['chat_id'])
+                    send_message(
+                        chat_id,
+                        'Sayt hisobingizga ulanish uchun telefon raqamingizni yuboring.',
+                        reply_markup=CONTACT_KEYBOARD,
+                    )
+            return JsonResponse({'ok': True})
+
         try:
             decoded = signing.loads(payload, salt='tg-link', max_age=900)
             user_id = decoded.get('uid')
@@ -263,3 +316,79 @@ def link_url(request):
     """Auth user uchun Telegram bog'lash havolasini qaytaradi."""
     payload = signing.dumps({'uid': request.user.id}, salt='tg-link')
     return JsonResponse({'url': f'{bot_url()}?start={payload}'})
+
+
+@api_view(['POST'])
+@permission_classes([permissions.AllowAny])
+@throttle_classes([AuthThrottle])
+def webapp_login(request):
+    """Telegram Mini App initData orqali bir bosishda kirish."""
+    try:
+        tg_user = verify_init_data(request.data.get('init_data') or '')
+        user, token = login_or_create_user(tg_user)
+    except TelegramAuthError as exc:
+        return Response(
+            {'detail': str(exc)},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+    return Response({'token': token.key, 'user': UserSerializer(user).data})
+
+
+@api_view(['POST'])
+@permission_classes([permissions.AllowAny])
+@throttle_classes([AuthThrottle])
+def device_start(request):
+    """Ilova/brauzer uchun Telegram tasdiqlash kodini boshlaydi."""
+    raw_code, _login_request = create_device_request()
+    return Response({
+        'code': raw_code,
+        'bot_url': f'{bot_url()}?start=login_{raw_code}',
+        'expires_in': DEVICE_CODE_TTL,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([permissions.AllowAny])
+def device_poll(request, code):
+    """Kod tasdiqlangan bo'lsa — token qaytaradi (bir marta)."""
+    login_request = find_device_request(code)
+    if login_request is None:
+        return Response(
+            {'detail': 'Kod topilmadi.'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    if login_request.consumed_at:
+        return Response(
+            {'detail': 'Kod allaqachon ishlatilgan.'},
+            status=status.HTTP_410_GONE,
+        )
+    if login_request.expires_at <= timezone.now():
+        return Response(
+            {'detail': 'Kod muddati tugagan.'},
+            status=status.HTTP_410_GONE,
+        )
+    if not login_request.approved_at or not login_request.user_id:
+        return Response({'status': 'pending'}, status=status.HTTP_202_ACCEPTED)
+
+    # Atomik "bir marta" himoyasi
+    updated = TelegramLoginRequest.objects.filter(
+        pk=login_request.pk,
+        consumed_at__isnull=True,
+        approved_at__isnull=False,
+    ).update(consumed_at=timezone.now())
+    if not updated:
+        return Response(
+            {'detail': 'Kod allaqachon ishlatilgan.'},
+            status=status.HTTP_410_GONE,
+        )
+
+    user = login_request.user
+    if user.is_blocked:
+        return Response(
+            {'detail': 'Hisobingiz bloklangan.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    from rest_framework.authtoken.models import Token
+
+    token, _ = Token.objects.get_or_create(user=user)
+    return Response({'token': token.key, 'user': UserSerializer(user).data})

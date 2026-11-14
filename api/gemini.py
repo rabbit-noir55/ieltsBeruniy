@@ -114,7 +114,14 @@ def call_gemini(
                         "error": "Gemini bo'sh javob qaytardi.",
                         "model": name,
                     }
-                return {"success": True, "text": text, "model": name}
+                usage = data.get("usageMetadata") or {}
+                return {
+                    "success": True,
+                    "text": text,
+                    "model": name,
+                    "tokens_in": usage.get("promptTokenCount", 0) or 0,
+                    "tokens_out": usage.get("candidatesTokenCount", 0) or 0,
+                }
 
             last_error = f"Gemini API xatosi: {resp.status_code}"
             if resp.status_code in _RETRY_STATUSES:
