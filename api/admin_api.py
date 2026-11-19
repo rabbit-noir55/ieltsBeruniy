@@ -91,6 +91,7 @@ def summary(request):
             }
             for s in User.objects.filter(role=User.ROLE_STUDENT)
             .select_related('group')
+            .defer('group__logo_data', 'group__logo')
             .order_by('-date_joined')[:5]
         ],
     })
@@ -106,7 +107,9 @@ def students(request):
     q = (request.query_params.get('q') or '').strip()
     group_id = request.query_params.get('group') or ''
 
-    qs = User.objects.filter(role=User.ROLE_STUDENT).select_related('group')
+    qs = User.objects.filter(role=User.ROLE_STUDENT).select_related('group').defer(
+        'group__logo_data', 'group__logo'
+    )
     if q:
         qs = qs.filter(
             Q(first_name__icontains=q)
@@ -153,18 +156,6 @@ def student_action(request, student_id):
         student.save(update_fields=['is_blocked'])
         return Response({'ok': True, 'is_blocked': False})
 
-    if action == 'password':
-        password = (request.data.get('password') or '').strip()
-        if len(password) < 6:
-            return Response(
-                {'detail': 'Parol kamida 6 belgi.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        student.set_password(password)
-        student.password_plain = password
-        student.save(update_fields=['password', 'password_plain'])
-        return Response({'ok': True})
-
     if action == 'group':
         group_id = request.data.get('group')
         group = UserGroup.objects.filter(pk=group_id).first() if group_id else None
@@ -179,6 +170,12 @@ def student_action(request, student_id):
         if not value:
             ExaminerLink.objects.filter(examiner=student).delete()
         return Response({'ok': True, 'is_examiner': value})
+
+    if action == 'reset_pin':
+        # Examiner PINni esdan chiqarsa, ustoz qayta o'rnatishga ruxsat beradi.
+        student.pin_hash = ''
+        student.save(update_fields=['pin_hash'])
+        return Response({'ok': True, 'has_pin': False})
 
     if action == 'delete':
         student.delete()
@@ -444,6 +441,7 @@ def league(request):
     examiners = (
         User.objects.filter(is_examiner=True)
         .select_related('group')
+        .defer('group__logo_data', 'group__logo')
         .prefetch_related('assigned_students__student')
         .order_by('first_name', 'last_name')
     )
@@ -453,6 +451,7 @@ def league(request):
     group_students = (
         User.objects.filter(role=User.ROLE_STUDENT, group__isnull=False)
         .select_related('group')
+        .defer('group__logo_data', 'group__logo')
         .order_by('first_name', 'last_name')
     )
     for s in group_students:
@@ -649,14 +648,37 @@ def mocks(request):
         })
 
     grouped = {}
-    for m in MockTest.objects.all():
+    # Mocklar ro'yxati uchun `payload` (katta JSON) kerak emas. Postgres'da
+    # savollar sonini bitta so'rovda hisoblaymiz, aks holda har bir mock
+    # uchun alohida payload so'rovi ketadi (juda sekin).
+    from django.db import connection
+
+    from django.db.models import IntegerField
+    from django.db.models.expressions import RawSQL
+
+    mocks_qs = MockTest.objects.defer('payload')
+    if connection.vendor == 'postgresql':
+        mocks_qs = mocks_qs.annotate(
+            qcount=RawSQL(
+                "(SELECT count(*) FROM jsonb_object_keys("
+                "CASE WHEN jsonb_typeof(payload->'answer_key') = 'object' "
+                "THEN payload->'answer_key' ELSE '{}'::jsonb END))",
+                [],
+                output_field=IntegerField(),
+            )
+        )
+    else:
+        mocks_qs = mocks_qs.defer('payload')
+
+    for m in mocks_qs:
+        qcount = getattr(m, 'qcount', None)
         grouped.setdefault(m.series_id, {})[m.skill] = {
             'id': m.id,
             'skill': m.skill,
             'series': m.series_id,
             'test_num': m.test_num,
             'title': m.title,
-            'questions': m.question_count,
+            'questions': qcount if qcount is not None else m.question_count,
             'is_published': m.is_published,
             'updated_at': m.updated_at.strftime('%Y-%m-%d'),
         }
@@ -1249,7 +1271,7 @@ def league_checks(request):
         return Response({'ok': True, 'done': done})
 
     if not week:
-        return Response({'week': None, 'skills': skills, 'students': []})
+        return Response({'week': None, 'skills': skills, 'students': [], 'has_pin': request.user.has_pin, 'is_examiner': request.user.is_examiner})
 
     students = (
         User.objects.filter(role=User.ROLE_STUDENT, group__isnull=False)
@@ -1282,6 +1304,8 @@ def league_checks(request):
         'skills': skills,
         'students': rows,
         'max_score': TaskCheck.POINTS * len(skills),
+        'has_pin': request.user.has_pin,
+        'is_examiner': request.user.is_examiner,
     })
 
 
