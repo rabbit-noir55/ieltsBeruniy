@@ -27,7 +27,7 @@ Tashqi servislarga (Telegram, Google, Render) bog'liq testlarni **mock** qil.
 ```bash
 python manage.py check
 python manage.py test api --noinput
-bash scripts/agent-commit.sh "<qisqa izoh>"
+git add -A && git commit -m "<qisqa izoh>"
 ```
 
 6. `PROGRESS.md` ni yangila: bajarilgan `[x]`, keyingi qadam yozilsin.
