@@ -69,6 +69,8 @@ class User(AbstractUser):
     # Competition: ustoz ruxsat bergan o'quvchi boshqa 5 o'quvchiga ptichka qo'yadi.
     is_examiner = models.BooleanField(default=False)
     password_plain = models.CharField(max_length=255, blank=True, default='')
+    # Examiner himoyasi: 4 xonali PIN (hash ko'rinishida saqlanadi).
+    pin_hash = models.CharField(max_length=128, blank=True, default='')
     telegram_id = models.BigIntegerField(null=True, blank=True, unique=True, db_index=True)
     telegram_username = models.CharField(max_length=64, blank=True, default='')
     # Saytda kiritilgan telefon — bot /start bosganda shu raqam orqali topiladi.
@@ -106,6 +108,18 @@ class User(AbstractUser):
     def full_name(self):
         name = f'{self.first_name} {self.last_name}'.strip()
         return name or self.username
+
+    def set_pin(self, raw_pin):
+        from django.contrib.auth.hashers import make_password
+        self.pin_hash = make_password(str(raw_pin))
+
+    def check_pin(self, raw_pin):
+        from django.contrib.auth.hashers import check_password
+        return bool(self.pin_hash) and check_password(str(raw_pin), self.pin_hash)
+
+    @property
+    def has_pin(self):
+        return bool(self.pin_hash)
 
 
 class TestResult(models.Model):

@@ -1,7 +1,5 @@
 import json
 import os
-import secrets
-import string
 from datetime import timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
@@ -22,6 +20,7 @@ from django.conf import settings
 from .attendance import distance_m, is_lesson_day, now_tashkent
 from .permissions import BLOCKED_MESSAGE
 from .throttles import AuthThrottle
+from . import pin_guard
 from .models import Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup
 from .serializers import (
     RegisterSerializer,
@@ -146,17 +145,15 @@ def google_login(request):
         token, _ = Token.objects.get_or_create(user=user)
         return Response({'token': token.key, 'user': UserSerializer(user).data})
 
-    # Yangi user yaratish
-    alphabet = string.ascii_letters + string.digits
-    random_password = ''.join(secrets.choice(alphabet) for _ in range(8))
+    # Yangi user yaratish. Parol ataylab o'rnatilmaydi: foydalanuvchi Google
+    # bilan kiradi, xohlasa Sozlamalarda o'z parolini qo'yadi.
     user = User(
         email=email,
         first_name=given_name,
         last_name=family_name,
         role=User.ROLE_TEACHER if is_teacher_email else User.ROLE_STUDENT,
-        password_plain=random_password,
     )
-    user.set_password(random_password)
+    user.set_unusable_password()
     user.save()  # save() will auto-generate unique username from email
 
     token, _ = Token.objects.get_or_create(user=user)
@@ -177,12 +174,52 @@ def me(request):
     return Response(UserSerializer(request.user).data)
 
 
+def _google_credential_email(credential):
+    """Google ID token'dan tasdiqlangan emailni qaytaradi.
+
+    Token yaroqsiz, email tasdiqlanmagan yoki tarmoq xatosi bo'lsa — None.
+    """
+    if not credential:
+        return None
+    try:
+        resp = http_requests.get(
+            'https://oauth2.googleapis.com/tokeninfo',
+            params={'id_token': credential},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+    except Exception:
+        return None
+    if str(data.get('email_verified', 'true')).lower() != 'true':
+        return None
+    email = (data.get('email') or '').strip().lower()
+    return email or None
+
+
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def change_password(request):
     old_password = request.data.get('old_password', '')
     new_password = request.data.get('new_password', '')
-    if not request.user.check_password(old_password):
+    credential = request.data.get('credential')
+
+    # Paroli yo'q foydalanuvchi (Telegram/Google) eski parolni kiritmaydi.
+    verified = not request.user.has_usable_password()
+    if not verified and old_password:
+        verified = request.user.check_password(old_password)
+    # Google hisobi bilan tasdiqlash — paroli bor, lekin joriy parolni
+    # bilmaydigan foydalanuvchi uchun (masalan, eski Google hisoblari).
+    if not verified and credential:
+        google_email = _google_credential_email(credential)
+        if not google_email or google_email != (request.user.email or '').strip().lower():
+            return Response(
+                {'detail': 'Google hisobi mos kelmadi.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        verified = True
+    if not verified:
         return Response(
             {'detail': 'Eski parol notogri.'},
             status=status.HTTP_400_BAD_REQUEST,
@@ -193,62 +230,43 @@ def change_password(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     request.user.set_password(new_password)
-    request.user.password_plain = new_password
-    request.user.save()
+    # O'quvchi o'z parolini o'rnatgach, ustoz panelida eski parol
+    # ko'rinib qolmasligi uchun oddiy parolni tozalaymiz.
+    request.user.password_plain = ''
+    request.user.save(update_fields=['password', 'password_plain'])
     return Response({'detail': 'Parol muvaffaqiyatli ozgartirildi.'})
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
-@throttle_classes([AuthThrottle])
-def reveal_password(request):
-    """Google credential orqali o'quvchining password_plain ni qaytaradi."""
-    user = request.user
-    if user.role != User.ROLE_STUDENT:
-        return Response(
-            {'detail': "Faqat o'quvchi uchun."},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+def set_pin(request):
+    """Examiner 4 xonali PIN o'rnatadi yoki yangilaydi.
 
-    credential = request.data.get('credential')
-    if not credential:
+    PIN allaqachon mavjud bo'lsa, joriy PIN talab qilinadi — boshqa
+    qurilmada ochiq qolgan sessiya PINni jimgina almashtira olmaydi.
+    """
+    pin = str(request.data.get('pin') or '').strip()
+    if not pin.isdigit() or len(pin) != 4:
         return Response(
-            {'detail': 'Google token kiritilmadi.'},
+            {'detail': "PIN 4 xonali son bo'lishi kerak."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-
-    try:
-        resp = http_requests.get(
-            'https://oauth2.googleapis.com/tokeninfo',
-            params={'id_token': credential},
-            timeout=10,
-        )
-        if resp.status_code != 200:
+    if request.user.has_pin:
+        if pin_guard.is_locked(request.user):
             return Response(
-                {'detail': 'Google token yaroqsiz.'},
-                status=status.HTTP_401_UNAUTHORIZED,
+                {'detail': pin_guard.LOCKED_MESSAGE},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
-        google_data = resp.json()
-    except Exception:
-        return Response(
-            {'detail': 'Google bilan ulanishda xatolik.'},
-            status=status.HTTP_502_BAD_GATEWAY,
-        )
-
-    email = google_data.get('email')
-    if (email or '').strip().lower() != (user.email or '').strip().lower():
-        return Response(
-            {'detail': 'Google hisobi mos kelmadi.'},
-            status=status.HTTP_403_FORBIDDEN,
-        )
-
-    if not user.password_plain:
-        return Response(
-            {'detail': "Parol o'qituvchi tomonidan o'rnatilmagan."},
-            status=status.HTTP_404_NOT_FOUND,
-        )
-
-    return Response({'password': user.password_plain})
+        if not request.user.check_pin(request.data.get('old_pin') or ''):
+            pin_guard.record_failure(request.user)
+            return Response(
+                {'detail': "Joriy PIN noto'g'ri."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        pin_guard.reset(request.user)
+    request.user.set_pin(pin)
+    request.user.save(update_fields=['pin_hash'])
+    return Response({'ok': True, 'has_pin': True})
 
 
 class ResultViewSet(viewsets.ModelViewSet):
@@ -577,13 +595,17 @@ def our_mocks_list(request):
     from .models import MockTest
 
     items = {}
-    for mock in MockTest.objects.filter(is_published=True).order_by('series_id', 'skill'):
+    # Faqat yengil ustunlar — `payload` (katta JSON) ro'yxat uchun kerak emas,
+    # aks holda javob o'nlab sekundga cho'ziladi.
+    for mock in MockTest.objects.filter(is_published=True).values(
+        'series_id', 'skill', 'title'
+    ).order_by('series_id', 'skill'):
         entry = items.setdefault(
-            mock.series_id,
-            {'series': mock.series_id, 'skills': [], 'titles': {}},
+            mock['series_id'],
+            {'series': mock['series_id'], 'skills': [], 'titles': {}},
         )
-        entry['skills'].append(mock.skill)
-        entry['titles'][mock.skill] = mock.title
+        entry['skills'].append(mock['skill'])
+        entry['titles'][mock['skill']] = mock['title']
 
     ordered = sorted(items.values(), key=lambda item: item['series'])
     return Response({'count': len(ordered), 'items': ordered})

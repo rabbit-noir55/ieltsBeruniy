@@ -23,7 +23,7 @@ urlpatterns = [
     path('auth/login/', views.login, name='login'),
     path('auth/me/', views.me, name='me'),
     path('auth/change-password/', views.change_password, name='change_password'),
-    path('auth/reveal-password/', views.reveal_password, name='reveal_password'),
+    path('auth/set-pin/', views.set_pin, name='set_pin'),
 
     # Admin API (React panel)
     path('admin/summary/', admin_api.summary, name='admin_summary'),

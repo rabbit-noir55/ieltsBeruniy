@@ -226,8 +226,8 @@ class AuthTests(APITestCase):
         self.assertIn('url', body)
         self.assertIn('start=', body['url'])
 
-    def test_google_login_creates_user_with_usable_password(self):
-        """Google orqali ro'yxatdan o'tgan user password_plain bilan login qila oladi."""
+    def test_google_login_creates_user_without_password(self):
+        """Google user parolsiz yaratiladi va Sozlamalarda parol o'rnata oladi."""
         google_payload = {
             'email': 'google_user@test.com',
             'sub': '123456789',
@@ -243,14 +243,106 @@ class AuthTests(APITestCase):
             self.assertIn('token', resp.data)
 
         user = User.objects.get(email='google_user@test.com')
-        self.assertTrue(user.password_plain)
-        self.assertTrue(user.check_password(user.password_plain))
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(user.password_plain, '')
+        self.assertIsNone(authenticate(username='google_user@test.com', password='pass'))
 
-        auth_user = authenticate(
-            username='google_user@test.com', password=user.password_plain
-        )
-        self.assertIsNotNone(auth_user)
-        self.assertEqual(auth_user.pk, user.pk)
+        # Paroli yo'q foydalanuvchi eski parolni kiritmasdan parol o'rnatadi.
+        token = Token.objects.get(user=user)
+        client = authed_client(token)
+        resp = client.post(reverse('change_password'), {'new_password': 'newpass123'})
+        self.assertEqual(resp.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('newpass123'))
+
+    @patch('api.views.http_requests.get')
+    def test_change_password_with_google_credential(self, mock_get):
+        """Eski Google user joriy parolni bilmasa, Google bilan tasdiqlaydi."""
+        user = create_test_user('legacy_google@test.com', password='randompass1')
+        user.password_plain = 'randompass1'
+        user.save(update_fields=['password_plain'])
+        token = Token.objects.create(user=user)
+        client = authed_client(token)
+
+        mock_get.return_value.status_code = 200
+        mock_get.return_value.json.return_value = {
+            'email': user.email,
+            'email_verified': 'true',
+        }
+        resp = client.post(reverse('change_password'), {
+            'new_password': 'brandnew123',
+            'credential': 'fake-token',
+        })
+        self.assertEqual(resp.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('brandnew123'))
+        self.assertEqual(user.password_plain, '')
+
+    @patch('api.views.http_requests.get')
+    def test_change_password_google_email_mismatch_rejected(self, mock_get):
+        user = create_test_user('mismatch@test.com', password='oldpass123')
+        token = Token.objects.create(user=user)
+        client = authed_client(token)
+
+        mock_get.return_value.status_code = 200
+        mock_get.return_value.json.return_value = {
+            'email': 'other@gmail.com',
+            'email_verified': 'true',
+        }
+        resp = client.post(reverse('change_password'), {
+            'new_password': 'newpass123',
+            'credential': 'fake-token',
+        })
+        self.assertEqual(resp.status_code, 403)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('oldpass123'))
+
+    def test_change_password_without_old_rejected(self):
+        """Paroli bor foydalanuvchi eski parolsiz o'zgartira olmaydi."""
+        user = create_test_user('needs_old@test.com', password='oldpass123')
+        token = Token.objects.create(user=user)
+        client = authed_client(token)
+
+        resp = client.post(reverse('change_password'), {'new_password': 'newpass123'})
+        self.assertEqual(resp.status_code, 400)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password('oldpass123'))
+
+    def test_set_pin_and_update_requires_current_pin(self):
+        user = create_test_user('pin_user@test.com')
+        token = Token.objects.create(user=user)
+        client = authed_client(token)
+
+        resp = client.post(reverse('set_pin'), {'pin': '1234'})
+        self.assertEqual(resp.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_pin('1234'))
+
+        # Joriy PINni bilmasdan almashtirib bo'lmaydi.
+        resp = client.post(reverse('set_pin'), {'pin': '5678'})
+        self.assertEqual(resp.status_code, 403)
+        user.refresh_from_db()
+        self.assertTrue(user.check_pin('1234'))
+
+        resp = client.post(reverse('set_pin'), {'pin': '5678', 'old_pin': '1234'})
+        self.assertEqual(resp.status_code, 200)
+        user.refresh_from_db()
+        self.assertTrue(user.check_pin('5678'))
+
+    def test_set_pin_locks_after_ten_wrong_old_pins(self):
+        """Joriy PINni ketma-ket xato kiritish bloklanadi (brute-force)."""
+        user = create_test_user('pin_lock@test.com')
+        user.set_pin('1234')
+        user.save(update_fields=['pin_hash'])
+        token = Token.objects.create(user=user)
+        client = authed_client(token)
+
+        for _ in range(10):
+            resp = client.post(reverse('set_pin'), {'pin': '5678', 'old_pin': '0000'})
+            self.assertEqual(resp.status_code, 403)
+
+        resp = client.post(reverse('set_pin'), {'pin': '5678', 'old_pin': '1234'})
+        self.assertEqual(resp.status_code, 429)
 
     @patch('api.views.http_requests.get')
     @override_settings(TEACHER_EMAILS=['ustoz@gmail.com'])
@@ -294,46 +386,34 @@ class AuthTests(APITestCase):
         resp = self.client.post(reverse('google_login'), {'credential': 'fake-token'})
         self.assertEqual(resp.status_code, 401)
 
-    @patch('api.views.http_requests.get')
-    def test_reveal_password_wrong_google_email_returns_403(self, mock_get):
+    def test_reveal_password_wrong_google_email_returns_404(self):
+        """Admin parolni ko'rsatmaydi — endpoint olib tashlangan."""
         user = create_test_user('reveal@test.com', role=User.ROLE_STUDENT)
         user.password_plain = 'plainpass123'
         user.save(update_fields=['password_plain'])
         token = Token.objects.create(user=user)
         client = authed_client(token)
 
-        mock_get.return_value.status_code = 200
-        mock_get.return_value.json.return_value = {'email': 'other@gmail.com'}
+        resp = client.post('/api/auth/reveal-password/', {'credential': 'fake-token'})
+        self.assertEqual(resp.status_code, 404)
 
-        resp = client.post(reverse('reveal_password'), {'credential': 'fake-token'})
-        self.assertEqual(resp.status_code, 403)
-
-    @patch('api.views.http_requests.get')
-    def test_reveal_password_empty_password_returns_404(self, mock_get):
+    def test_reveal_password_empty_password_returns_404(self):
         user = create_test_user('reveal_empty@test.com', role=User.ROLE_STUDENT)
         token = Token.objects.create(user=user)
         client = authed_client(token)
 
-        mock_get.return_value.status_code = 200
-        mock_get.return_value.json.return_value = {'email': user.email}
-
-        resp = client.post(reverse('reveal_password'), {'credential': 'fake-token'})
+        resp = client.post('/api/auth/reveal-password/', {'credential': 'fake-token'})
         self.assertEqual(resp.status_code, 404)
 
-    @patch('api.views.http_requests.get')
-    def test_reveal_password_ok_returns_password(self, mock_get):
+    def test_reveal_password_ok_returns_404(self):
         user = create_test_user('reveal_ok@test.com', role=User.ROLE_STUDENT)
         user.password_plain = 'studentpass123'
         user.save(update_fields=['password_plain'])
         token = Token.objects.create(user=user)
         client = authed_client(token)
 
-        mock_get.return_value.status_code = 200
-        mock_get.return_value.json.return_value = {'email': user.email}
-
-        resp = client.post(reverse('reveal_password'), {'credential': 'fake-token'})
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data['password'], 'studentpass123')
+        resp = client.post('/api/auth/reveal-password/', {'credential': 'fake-token'})
+        self.assertEqual(resp.status_code, 404)
 
 
 @override_settings(TELEGRAM_WEBHOOK_SECRET='secret123', TELEGRAM_BOT_USERNAME='testbot')
@@ -636,13 +716,16 @@ class CompetitionTests(APITestCase):
     """League: ptichka -> 20 ball, late -> 0 ball."""
 
     def setUp(self):
+        # PIN urinishlari hisoblagichi testlar orasida qolib ketmasin.
+        cache.clear()
         self.group = UserGroup.objects.create(name='IELTS-League', slug='ielts-league')
         self.teacher = create_test_user('league_teacher@test.com', role=User.ROLE_TEACHER)
         self.examiner = create_test_user(
             'league_examiner@test.com', role=User.ROLE_STUDENT, group=self.group
         )
         self.examiner.is_examiner = True
-        self.examiner.save(update_fields=['is_examiner'])
+        self.examiner.set_pin('1234')
+        self.examiner.save(update_fields=['is_examiner', 'pin_hash'])
         self.student = create_test_user(
             'league_student@test.com', role=User.ROLE_STUDENT, group=self.group
         )
@@ -680,11 +763,46 @@ class CompetitionTests(APITestCase):
     def test_examiner_can_toggle_linked_student(self):
         client = self._client(self.examiner)
         resp = client.post(reverse('competition_toggle'), {
-            'student': self.student.id, 'skill': 'writing',
+            'student': self.student.id, 'skill': 'writing', 'pin': '1234',
         })
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.data['checked'])
         self.assertFalse(resp.data['is_late'])
+
+    def test_examiner_without_pin_blocked(self):
+        """PIN o'rnatmagan examiner baho qo'ya olmaydi."""
+        user = create_test_user(
+            'league_nopin@test.com', role=User.ROLE_STUDENT, group=self.group
+        )
+        user.is_examiner = True
+        user.save(update_fields=['is_examiner'])
+        ExaminerLink.objects.create(examiner=user, student=self.other)
+
+        client = self._client(user)
+        resp = client.post(reverse('competition_toggle'), {
+            'student': self.other.id, 'skill': 'writing', 'pin': '1234',
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn('PIN', resp.data['detail'])
+
+    def test_examiner_wrong_pin_blocked(self):
+        client = self._client(self.examiner)
+        resp = client.post(reverse('competition_toggle'), {
+            'student': self.student.id, 'skill': 'writing', 'pin': '9999',
+        })
+        self.assertEqual(resp.status_code, 403)
+
+    def test_pin_attempts_locked_after_ten_failures(self):
+        """10 marta xato PIN → vaqtincha blok."""
+        client = self._client(self.examiner)
+        url = reverse('competition_toggle')
+        body = {'student': self.student.id, 'skill': 'writing', 'pin': '9999'}
+        for _ in range(10):
+            resp = client.post(url, body)
+            self.assertEqual(resp.status_code, 403)
+
+        resp = client.post(url, {**body, 'pin': '1234'})
+        self.assertEqual(resp.status_code, 429)
 
     def test_examiner_cannot_toggle_other_student(self):
         client = self._client(self.examiner)
@@ -703,11 +821,11 @@ class CompetitionTests(APITestCase):
     def test_toggle_undo(self):
         client = self._client(self.examiner)
         client.post(reverse('competition_toggle'), {
-            'student': self.student.id, 'skill': 'reading',
+            'student': self.student.id, 'skill': 'reading', 'pin': '1234',
         })
         self.assertTrue(TaskCheck.objects.filter(student=self.student).exists())
         resp = client.post(reverse('competition_toggle'), {
-            'student': self.student.id, 'skill': 'reading',
+            'student': self.student.id, 'skill': 'reading', 'pin': '1234',
         })
         self.assertFalse(resp.data['checked'])
         self.assertFalse(TaskCheck.objects.filter(student=self.student).exists())
@@ -737,7 +855,7 @@ class CompetitionTests(APITestCase):
         client = self._client(self.examiner)
         resp = client.post(reverse('competition_toggle'), {
             'student': self.student.id, 'skill': 'vocabulary',
-            'week': self.old_week.id,
+            'week': self.old_week.id, 'pin': '1234',
         })
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.data['is_late'])

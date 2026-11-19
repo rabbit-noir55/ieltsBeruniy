@@ -12,6 +12,7 @@ from rest_framework import permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
+from . import pin_guard
 from .models import ExaminerLink, TaskCheck, User, Week
 
 SKILLS = [c[0] for c in TaskCheck.SKILL_CHOICES]
@@ -61,6 +62,22 @@ def _can_edit(user, student_id):
     return bool(user.group_id) and link.student.group_id == user.group_id
 
 
+def _editable_ids(user):
+    """Ro'yxat uchun: qaysi o'quvchilarga ruxsat bor (N+1 so'rovsiz).
+
+    None — hamma o'quvchi (ustoz), aks holda ruxsat etilgan id'lar to'plami.
+    """
+    if user.role == User.ROLE_TEACHER:
+        return None
+    if not getattr(user, 'is_examiner', False) or not user.group_id:
+        return set()
+    return set(
+        ExaminerLink.objects.filter(
+            examiner=user, student__group_id=user.group_id
+        ).values_list('student_id', flat=True)
+    )
+
+
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
 def leaderboard(request):
@@ -68,12 +85,14 @@ def leaderboard(request):
     week, mode = _get_week(request)
     today = _today()
 
-    students = (
+    # Faqat kerakli ustunlar — guruhning logo_data (base64) kabi og'ir
+    # maydonlari bu yerga tortilmasin, aks holda javob juda sekinlashadi.
+    student_rows = list(
         User.objects.filter(role=User.ROLE_STUDENT, group__isnull=False)
-        .select_related('group')
+        .values('id', 'first_name', 'last_name', 'username', 'group__name')
         .order_by('first_name', 'last_name')
     )
-    student_ids = list(students.values_list('id', flat=True))
+    student_ids = [s['id'] for s in student_rows]
 
     if mode == 'all':
         checks = TaskCheck.objects.filter(student_id__in=student_ids)
@@ -88,8 +107,10 @@ def leaderboard(request):
         mark_map.setdefault(c.student_id, {})[c.skill] = c.is_late
 
     rows = []
-    for s in students:
-        marks = mark_map.get(s.id, {})
+    editable_ids = _editable_ids(request.user)
+    for s in student_rows:
+        sid = s['id']
+        marks = mark_map.get(sid, {})
         checks_out = {}
         score = 0
         late_count = 0
@@ -102,15 +123,16 @@ def leaderboard(request):
             else:
                 checks_out[skill] = 'done'
                 score += POINTS
+        full_name = f"{s['first_name']} {s['last_name']}".strip()
         rows.append({
-            'student_id': s.id,
-            'name': s.full_name,
-            'group': s.group.name if s.group else '',
+            'student_id': sid,
+            'name': full_name or s['username'],
+            'group': s['group__name'] or '',
             'checks': checks_out,
             'score': score,
             'late_count': late_count,
-            'is_me': s.id == request.user.id,
-            'can_edit': _can_edit(request.user, s.id),
+            'is_me': sid == request.user.id,
+            'can_edit': editable_ids is None or sid in editable_ids,
         })
 
     rows.sort(key=lambda r: (-r['score'], r['name'].lower()))
@@ -128,6 +150,9 @@ def leaderboard(request):
         'points_per_task': POINTS,
         'skills': SKILLS,
         'today': str(today),
+        'is_teacher': request.user.role == User.ROLE_TEACHER,
+        'is_examiner': bool(getattr(request.user, 'is_examiner', False)),
+        'has_pin': request.user.has_pin,
         'rows': rows,
     })
 
@@ -202,6 +227,27 @@ def toggle_check(request):
             {'detail': 'Ruxsat yo\'q.'},
             status=status.HTTP_403_FORBIDDEN,
         )
+
+    # Examiner PIN himoyasi — faqat o'quvchi-examinerlar uchun (ustoz emas).
+    if user.role != User.ROLE_TEACHER and getattr(user, 'is_examiner', False):
+        if not user.has_pin:
+            return Response(
+                {'detail': "Avval 4 xonali PIN o'rnating: Sozlamalar → Examiner PIN."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        pin = str(request.data.get('pin') or '').strip()
+        if pin_guard.is_locked(user):
+            return Response(
+                {'detail': pin_guard.LOCKED_MESSAGE},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        if not user.check_pin(pin):
+            pin_guard.record_failure(user)
+            return Response(
+                {'detail': "PIN noto'g'ri."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        pin_guard.reset(user)
 
     week_id = request.data.get('week')
     if week_id:

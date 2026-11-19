@@ -62,6 +62,7 @@ class UserGroupBriefSerializer(serializers.ModelSerializer):
 
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(read_only=True)
+    has_pin = serializers.BooleanField(read_only=True)
     group_detail = UserGroupBriefSerializer(source='group', read_only=True)
     group_id = serializers.PrimaryKeyRelatedField(
         queryset=UserGroup.objects.all(),
@@ -75,7 +76,7 @@ class UserSerializer(serializers.ModelSerializer):
         model = User
         fields = [
             'id', 'email', 'first_name', 'last_name', 'full_name',
-            'role', 'group', 'group_id', 'group_detail', 'is_blocked',
+            'role', 'group', 'group_id', 'group_detail', 'is_blocked', 'has_pin', 'is_examiner',
         ]
         read_only_fields = ['id', 'email', 'role', 'is_blocked']
 
