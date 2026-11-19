@@ -5,11 +5,26 @@
 
 ## Hozirgi holat
 
-- Bosqich: 5. Yakuniy tekshiruv — BARCHA TASKS TUGADI
-- Oxirgi commit: 06fab75 — Davomat admin paneli
-- Oxirgi run: qo'lda tuzatishlar (2026-11-02)
+- Bosqich: auth/PIN tuzatishlari (2026-11-19)
+- Oxirgi commit: `52fcdb2` — Telegram initData login; ustiga commit qilinmagan tuzatishlar bor
+- Oxirgi run: qo'lda tuzatishlar (Claude Code, 2026-11-19)
 
 ## Bajarilgan
+
+### 2026-11-19 — auth va PIN tuzatishlari
+
+- [x] `google_login`: yangi user `set_unusable_password()` bilan yaratiladi; `password_plain`ga random parol yozilmaydi
+- [x] `change_password`: paroli yo'q user eski parolsiz o'rnatadi; eski Google user `credential` bilan tasdiqlab o'rnatadi; `password_plain` tozalanadi
+- [x] `set_pin`: PIN mavjud bo'lsa `old_pin` talab qilinadi (403)
+- [x] `toggle_check`: 10 marta xato PIN → 10 daqiqa blok (429)
+- [x] `admin_api.mocks`: `jsonb_object_keys` faqat obyekt uchun ishlaydi — noto'g'ri turda 500 o'rniga 0
+- [x] Testlar: google parol oqimi, Google credential bilan parol, `set_pin`, PIN blok — `AuthTests` + `CompetitionTests` 38/38 yashil
+- [x] `api/pin_guard.py`: PIN urinishlari hisoblagichi ikkala endpoint (`toggle_check`, `set_pin`) uchun umumiy
+- [x] `admin_api`: ustoz uchun `reset_pin` amali (PIN esdan chiqsa qayta o'rnatish)
+- [x] Testlar SQLite'da: `DATABASE_URL="sqlite:///dev-test.sqlite3" python manage.py test api --noinput`.
+  Diqqat: lokal `.env` Neon'ga ulanadi va test DB `test_neondb` bo'ladi — sekin va production klasterini band qiladi.
+
+### Oldingi run
 
 - [x] SQLite testlarini bloklagan migration tuzatildi (`api/migrations/0015_remove_news.py`: `DROP TABLE ... CASCADE` olib tashlandi)
 - [x] `python manage.py check` va `python manage.py test api --noinput` yashil
