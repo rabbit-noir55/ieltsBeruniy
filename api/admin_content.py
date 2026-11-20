@@ -313,7 +313,12 @@ def resources(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     kind = (request.data.get('kind') or 'pdf').strip()
-    if kind not in dict(GroupResource.KIND_CHOICES):
+    if kind == 'mock':
+        return Response(
+            {'detail': "Mocklar «Mock testlar» bo'limida qo'shiladi."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if kind not in ('pdf', 'link', 'video'):
         kind = 'pdf'
 
     resource_id = request.data.get('id')

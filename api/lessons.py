@@ -12,6 +12,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
 from .models import (
+    CambridgeBook,
     CambridgeMock,
     GroupResource,
     LessonPlaylist,
@@ -48,7 +49,9 @@ def _visible_resources(user):
 
     Guruhsiz foydalanuvchi ikkalasini ham ko'radi. Ustoz hammasini ko'radi.
     """
-    queryset = GroupResource.objects.select_related('group')
+    queryset = GroupResource.objects.select_related('group').exclude(
+        kind='mock'
+    )
     if _is_teacher(user):
         return queryset
     if user.group_id and user.group:
@@ -392,6 +395,52 @@ def resources(request):
 
 
 # ── Cambridge mocklari (ustoz yuklagan) ─────────────────────────────────────
+
+
+@api_view(['GET'])
+@permission_classes([permissions.AllowAny])
+def cambridge_books_list(request):
+    """Ustoz yuklagan Cambridge kitoblari — saytning Cambridge bo'limi uchun."""
+    books = CambridgeBook.objects.filter(is_published=True).order_by('-series_id')
+    items = [
+        {
+            'series': book.series_id,
+            'year': book.year or (2005 + book.series_id),
+            'title': book.title or f'IELTS {book.series_id}',
+            'skills': book.skills,
+        }
+        for book in books
+    ]
+    return Response({'count': len(items), 'items': items})
+
+
+@api_view(['GET'])
+@permission_classes([permissions.AllowAny])
+def cambridge_book_detail(request, series, skill):
+    """Kitobning bitta skill payload'i (saytning statik JSON formati)."""
+    skill = str(skill).lower()
+    if skill.startswith('read'):
+        skill = 'reading'
+    elif skill.startswith('listen'):
+        skill = 'listening'
+    elif skill.startswith('writ'):
+        skill = 'writing'
+    elif skill.startswith('speak'):
+        skill = 'speaking'
+    else:
+        return Response(
+            {'detail': "Noto'g'ri skill."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    book = CambridgeBook.objects.filter(
+        series_id=series, is_published=True
+    ).first()
+    payload = getattr(book, f'{skill}_payload', None) if book else None
+    if not payload:
+        return Response(
+            {'detail': 'Kitob topilmadi.'}, status=status.HTTP_404_NOT_FOUND
+        )
+    return Response(payload)
 
 
 @api_view(['GET'])

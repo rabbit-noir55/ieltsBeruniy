@@ -16,6 +16,7 @@ from .game_ai import parse_game_meta, validate_game_html
 from .mock_schema import normalize_payload, validate_payload
 from .models import (
     Attendance,
+    CambridgeBook,
     CambridgeMock,
     DayOff,
     ExaminerLink,
@@ -522,12 +523,113 @@ def league(request):
 # ── Mock testlar ─────────────────────────────────────────────────────────────
 
 
+def _book_payload(raw, name):
+    if raw is None or raw == '':
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f'{name}: JSON xato — {exc}') from exc
+    if not isinstance(raw, dict):
+        raise ValueError(f'{name}: JSON obyekt kerak.')
+    return raw
+
+
+def _cambridge_book_action(request, action):
+    if action == 'delete_book':
+        book = None
+        if request.data.get('id'):
+            book = CambridgeBook.objects.filter(pk=request.data.get('id')).first()
+        if not book and request.data.get('series'):
+            book = CambridgeBook.objects.filter(
+                series_id=request.data.get('series')
+            ).first()
+        if book:
+            book.delete()
+        return Response({'ok': True})
+
+    if action == 'publish_book':
+        book = CambridgeBook.objects.filter(pk=request.data.get('id')).first()
+        if not book and request.data.get('series'):
+            book = CambridgeBook.objects.filter(
+                series_id=request.data.get('series')
+            ).first()
+        if not book:
+            return Response(
+                {'detail': 'Kitob topilmadi.'}, status=status.HTTP_404_NOT_FOUND
+            )
+        book.is_published = bool(request.data.get('value', True))
+        book.save(update_fields=['is_published', 'updated_at'])
+        return Response({'ok': True, 'is_published': book.is_published})
+
+    try:
+        series = int(request.data.get('series') or 0)
+    except (TypeError, ValueError):
+        series = 0
+    if series <= 0:
+        return Response(
+            {'detail': "Kitob raqami (series) musbat son bo'lsin."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        year = int(request.data.get('year') or 0)
+    except (TypeError, ValueError):
+        year = 0
+
+    payloads = {}
+    try:
+        for skill in ('listening', 'reading', 'writing', 'speaking'):
+            if skill in request.data:
+                payloads[skill] = _book_payload(request.data.get(skill), skill)
+    except ValueError as exc:
+        return Response(
+            {'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    book = CambridgeBook.objects.filter(series_id=series).first()
+    if not book:
+        book = CambridgeBook(series_id=series, created_by=request.user)
+    book.year = year or book.year or (2005 + series)
+    book.title = (request.data.get('title') or book.title or '')[:200]
+    for skill, payload in payloads.items():
+        setattr(book, f'{skill}_payload', payload)
+    if request.data.get('is_published') is not None:
+        book.is_published = bool(request.data.get('is_published'))
+    book.save()
+    return Response({'ok': True, 'id': book.id, 'series': book.series_id})
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+@teacher_only
+def cambridge_book_detail(request, series):
+    book = get_object_or_404(CambridgeBook, series_id=series)
+    return Response({
+        'id': book.id,
+        'series': book.series_id,
+        'year': book.year,
+        'title': book.title,
+        'is_published': book.is_published,
+        'skills': book.skills,
+        'listening': book.listening_payload,
+        'reading': book.reading_payload,
+        'writing': book.writing_payload,
+        'speaking': book.speaking_payload,
+    })
+
+
 @api_view(['GET', 'POST'])
 @permission_classes([permissions.IsAuthenticated])
 @teacher_only
 def mocks(request):
     if request.method == 'POST':
         action = (request.data.get('action') or 'save').strip()
+        if action in ('save_book', 'delete_book', 'publish_book'):
+            return _cambridge_book_action(request, action)
         source = (request.data.get('source') or 'our').strip()
         model = CambridgeMock if source == 'cambridge' else MockTest
 
@@ -698,6 +800,18 @@ def mocks(request):
     return Response({
         'series': _mock_rows(MockTest),
         'cambridge_series': _mock_rows(CambridgeMock),
+        'cambridge_books': [
+            {
+                'id': book.id,
+                'series': book.series_id,
+                'year': book.year or (2005 + book.series_id),
+                'title': book.title,
+                'skills': book.skills,
+                'is_published': book.is_published,
+                'updated_at': book.updated_at.strftime('%Y-%m-%d'),
+            }
+            for book in CambridgeBook.objects.order_by('-series_id')
+        ],
     })
 
 

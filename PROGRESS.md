@@ -24,6 +24,9 @@
       IELTS → mock, Round Up → PDF, guruhsiz → ikkisi ham
 - [x] Cambridge mocklar saytning Cambridge bo'limida: Home ro'yxati + Reading/Listening
       avval yuklanganini (`?source=cambridge&test=N`) oladi, 404 bo'lsa statik faylga tushadi
+- [x] Cambridge **kitob** modeli: ustoz bitta JSON (skill bo'yicha) yuklaydi; Home'da
+      "IELTS 21 2026" kartasi (Test 1–4, 4 skill) paydo bo'ladi; `0039` migratsiya
+- [x] Mocklar Lessons'dan butunlay chiqarildi (`kind=mock` rad etiladi); Lessons faqat video + PDF
 
 ### 2026-11-20 — examiner biometrik tasdiqlash (WebAuthn)
 

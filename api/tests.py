@@ -17,9 +17,10 @@ from rest_framework.test import APIClient, APITestCase
 from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
-    Attendance, CambridgeMock, DayOff, ExaminerLink, Game, GroupResource,
-    LessonPlaylist, LessonVideo, ScanEvent, TaskCheck, TestResult, Tool, User,
-    UserGroup, VideoComment, VideoLike, WebAuthnCredential, Week,
+    Attendance, CambridgeBook, CambridgeMock, DayOff, ExaminerLink, Game,
+    GroupResource, LessonPlaylist, LessonVideo, ScanEvent, TaskCheck,
+    TestResult, Tool, User, UserGroup, VideoComment, VideoLike,
+    WebAuthnCredential, Week,
 )
 
 
@@ -1959,8 +1960,8 @@ class LessonsApiTests(APITestCase):
         self.teacher_client.post(reverse('admin_resources'), {
             'action': 'save',
             'group': self.group.id,
-            'kind': 'mock',
-            'title': 'IELTS mock',
+            'kind': 'link',
+            'title': 'IELTS material',
             'url': 'https://example.com/m',
         }, format='json')
         self.teacher_client.post(reverse('admin_resources'), {
@@ -1973,13 +1974,13 @@ class LessonsApiTests(APITestCase):
 
         ielts = self.student_client.get(reverse('lesson_resources'))
         titles = {item['title'] for item in ielts.data['resources']}
-        self.assertIn('IELTS mock', titles)
+        self.assertIn('IELTS material', titles)
         self.assertNotIn('Round Up PDF', titles)
 
         roundup = self.outsider_client.get(reverse('lesson_resources'))
         titles = {item['title'] for item in roundup.data['resources']}
         self.assertIn('Round Up PDF', titles)
-        self.assertNotIn('IELTS mock', titles)
+        self.assertNotIn('IELTS material', titles)
 
         groupless = create_test_user(
             'lessons_groupless@test.com', role=User.ROLE_STUDENT
@@ -1987,7 +1988,97 @@ class LessonsApiTests(APITestCase):
         client = authed_client(Token.objects.create(user=groupless))
         both = client.get(reverse('lesson_resources'))
         titles = {item['title'] for item in both.data['resources']}
-        self.assertEqual(titles, {'IELTS mock', 'Round Up PDF'})
+        self.assertEqual(titles, {'IELTS material', 'Round Up PDF'})
+
+    def test_mock_resources_never_appear_in_lessons(self):
+        """Mocklar Lessons'da ko'rinmaydi — faqat Mock testlar bo'limida."""
+        GroupResource.objects.create(
+            group=self.group,
+            kind='mock',
+            title='Legacy mock',
+            url='https://example.com/legacy',
+            is_published=True,
+        )
+        response = self.student_client.get(reverse('lesson_resources'))
+        titles = {item['title'] for item in response.data['resources']}
+        self.assertNotIn('Legacy mock', titles)
+
+        rejected = self.teacher_client.post(reverse('admin_resources'), {
+            'action': 'save',
+            'group': self.group.id,
+            'kind': 'mock',
+            'title': 'Yangi mock',
+            'url': 'https://example.com/new',
+        }, format='json')
+        self.assertEqual(rejected.status_code, 400)
+
+    def test_cambridge_book_public_endpoints(self):
+        reading_payload = {
+            'book': 'IELTS 20',
+            'type': 'reading',
+            'series_id': 20,
+            'tests': {'1': {'parts': {}}},
+        }
+        CambridgeBook.objects.create(
+            series_id=20,
+            year=2025,
+            title='IELTS 20',
+            reading_payload=reading_payload,
+            listening_payload={'book': 'IELTS 20', 'type': 'listening'},
+        )
+        anonymous = APIClient()
+        listed = anonymous.get(reverse('cambridge_books'))
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.data['count'], 1)
+        self.assertEqual(set(listed.data['items'][0]['skills']), {'listening', 'reading'})
+
+        detail = anonymous.get(
+            reverse('cambridge_book_detail', args=[20, 'reading'])
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data['book'], 'IELTS 20')
+
+    def test_admin_cambridge_book_crud(self):
+        response = self.teacher_client.post(reverse('admin_mocks'), {
+            'action': 'save_book',
+            'series': 21,
+            'year': 2026,
+            'title': 'IELTS 21',
+            'reading': json.dumps({
+                'book': 'IELTS 21',
+                'type': 'reading',
+                'series_id': 21,
+                'tests': {'1': {'parts': {}}},
+            }),
+            'listening': json.dumps({
+                'book': 'IELTS 21',
+                'type': 'listening',
+                'series_id': 21,
+                'tests': {'1': {}},
+            }),
+            'is_published': True,
+        }, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        book = CambridgeBook.objects.get(series_id=21)
+        self.assertTrue(book.reading_payload)
+        self.assertTrue(book.listening_payload)
+
+        detail = self.teacher_client.get(
+            reverse('admin_cambridge_book_detail', args=[21])
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data['year'], 2026)
+
+        listing = self.teacher_client.get(reverse('admin_mocks'))
+        series_list = [item['series'] for item in listing.data['cambridge_books']]
+        self.assertIn(21, series_list)
+
+        removed = self.teacher_client.post(reverse('admin_mocks'), {
+            'action': 'delete_book',
+            'series': 21,
+        }, format='json')
+        self.assertEqual(removed.status_code, 200)
+        self.assertFalse(CambridgeBook.objects.filter(series_id=21).exists())
 
     def test_cambridge_mock_public_endpoints(self):
         mock = CambridgeMock.objects.create(

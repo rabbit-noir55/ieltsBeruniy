@@ -75,6 +75,12 @@ urlpatterns = [
         name='lesson_comment_hide',
     ),
     path('lessons/resources/', lessons.resources, name='lesson_resources'),
+    path('cambridge-books/', lessons.cambridge_books_list, name='cambridge_books'),
+    path(
+        'cambridge-books/<int:series>/<str:skill>/',
+        lessons.cambridge_book_detail,
+        name='cambridge_book_detail',
+    ),
     path('cambridge-mocks/', lessons.cambridge_mocks_list, name='cambridge_mocks'),
     path(
         'cambridge-mocks/<int:series>/<str:skill>/',
@@ -121,6 +127,11 @@ urlpatterns = [
     path('admin/ai/usage/', admin_api.ai_usage, name='admin_ai_usage'),
     path('admin/league/', admin_api.league, name='admin_league'),
     path('admin/mocks/', admin_api.mocks, name='admin_mocks'),
+    path(
+        'admin/mocks/book/<int:series>/',
+        admin_api.cambridge_book_detail,
+        name='admin_cambridge_book_detail',
+    ),
     path('admin/mocks/<int:mock_id>/', admin_api.mock_detail, name='admin_mock_detail'),
     path('admin/games/', admin_api.games, name='admin_games'),
     path('admin/games/<int:game_id>/results/', admin_api.game_results, name='admin_game_results'),

@@ -845,3 +845,40 @@ class CambridgeMock(models.Model):
             return len(self.payload.get('answer_key') or {})
         except Exception:
             return 0
+
+
+class CambridgeBook(models.Model):
+    """Ustoz yuklagan Cambridge kitobi — butun kitob JSON'i.
+
+    Har bir skill uchun alohida payload (saytning statik JSON formati):
+    `{book, type, series_id, tests: {1: {...}, ...}}`.
+    """
+
+    series_id = models.PositiveIntegerField(unique=True)
+    year = models.PositiveIntegerField(default=0)
+    title = models.CharField(max_length=200, blank=True, default='')
+    listening_payload = models.JSONField(default=dict, blank=True)
+    reading_payload = models.JSONField(default=dict, blank=True)
+    writing_payload = models.JSONField(default=dict, blank=True)
+    speaking_payload = models.JSONField(default=dict, blank=True)
+    is_published = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_cambridge_books',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-series_id']
+
+    def __str__(self):
+        return f'Cambridge {self.series_id} ({self.year or "—"})'
+
+    @property
+    def skills(self):
+        names = []
+        for skill in ('listening', 'reading', 'writing', 'speaking'):
+            if getattr(self, f'{skill}_payload'):
+                names.append(skill)
+        return names

@@ -190,7 +190,9 @@ ko'radi.
 | `/lessons/comments/<id>/delete/` | POST | `{ok}` (muallif yoki ustoz) |
 | `/lessons/comments/<id>/hide/` | POST | `{ok, is_hidden}` (faqat ustoz) |
 | `/lessons/resources/` | GET | `{resources[]}` (`?group=&kind=`) |
-| `/cambridge-mocks/` | GET | `{count, items[]}` — `{id, series, test_num, skill, title}` (AllowAny) |
+| `/cambridge-books/` | GET | `{count, items[]}` — `{series, year, title, skills}` (AllowAny) |
+| `/cambridge-books/<series>/<skill>/` | GET | kitobning skill payload'i (AllowAny) |
+| `/cambridge-mocks/` | GET | `{count, items[]}` — legacy testlar (AllowAny) |
 | `/cambridge-mocks/<series>/<skill>/` | GET | payload (AllowAny); `?test=N` — aniq test |
 
 Izohlar `allow_comments=false` bo'lsa POST 403 qaytaradi. Ustoz yashirgan izoh
@@ -219,7 +221,13 @@ o'quvchiga ko'rinmaydi.
 - `GET/POST /admin/mocks/` — `source: "our" | "cambridge"`. GET javobida
   `series[]` (Our Mock) va `cambridge_series[]` (Cambridge) alohida.
 - `GET /admin/mocks/<id>/` — `?source=cambridge`.
-- `GET /mocks/<series>/<skill>/` — `?source=cambridge&test=N` (Cambridge payload).
+- `GET /mocks/<series>/<skill>/` — `?source=cambridge&test=N` (legacy Cambridge payload).
+- Cambridge kitoblar: `GET /admin/mocks/book/<series>/`; `POST /admin/mocks/` —
+  `action: "save_book" | "delete_book" | "publish_book"`, maydonlar:
+  `series, year, title, listening, reading, writing, speaking (JSON), is_published`.
+  `GET /admin/mocks/` javobida `cambridge_books[]`.
+- **Mocklar Lessons'da ko'rinmaydi** — materiallar faqat `pdf/link/video`
+  (`kind: "mock"` admin tomonidan rad etiladi).
 - `GET /games/` va `GET /tools/` — `?device=desktop|mobile`; `device_type="both"`
   elementlar ikkalasida ham chiqadi.
 - Admin `save` qabul qiladi: `device_type: "both" | "desktop" | "mobile"`.
