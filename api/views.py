@@ -747,10 +747,12 @@ def our_mocks_list(request):
 @permission_classes([permissions.AllowAny])
 def our_mock_detail(request, series, skill):
     """Bitta mock (skill bo'yicha) — to'liq payload."""
-    from .models import MockTest
+    from .models import CambridgeMock, MockTest
 
     skill = 'reading' if str(skill).lower().startswith('read') else 'listening'
-    mock = MockTest.objects.filter(
+    source = (request.query_params.get('source') or 'our').strip()
+    model = CambridgeMock if source == 'cambridge' else MockTest
+    mock = model.objects.filter(
         series_id=series, skill=skill, is_published=True
     ).first()
     if not mock:
@@ -809,17 +811,21 @@ def _game_payload(game):
         'config': game.config or {},
         'icon': game.icon or '',
         'colors': game.colors or [],
+        'device_type': game.device_type,
     }
 
 
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def games_list(request):
-    from django.db.models import Count
+    from django.db.models import Count, Q
 
     from .models import Game, GameRating
 
     games = Game.objects.filter(is_active=True).annotate(stars=Count('ratings'))
+    device = (request.query_params.get('device') or '').strip()
+    if device in ('desktop', 'mobile'):
+        games = games.filter(Q(device_type='both') | Q(device_type=device))
 
     starred_ids = set()
     if request.user.is_authenticated:
@@ -919,15 +925,21 @@ def _tool_payload(tool):
         'config': tool.config or {},
         'icon': tool.icon or '',
         'colors': tool.colors or [],
+        'device_type': tool.device_type,
     }
 
 
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def tools_list(request):
+    from django.db.models import Q
+
     from .models import Tool
 
     tools = Tool.objects.filter(is_active=True)
+    device = (request.query_params.get('device') or '').strip()
+    if device in ('desktop', 'mobile'):
+        tools = tools.filter(Q(device_type='both') | Q(device_type=device))
     return Response({
         'count': tools.count(),
         'items': [_tool_payload(tool) for tool in tools],

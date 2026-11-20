@@ -167,3 +167,57 @@ Mavjud auth API: `{"detail": "..."}`
 Yangi davomat API: `{"error": "<odam o'qiydigan matn>", "code": "<mashina kodi>"}`
 
 Frontend **`code`** bo'yicha xabar tanlaydi, `error` ni to'g'ridan-to'g'ri ko'rsatmaydi (tarjima uchun).
+
+---
+
+## 6. Onlayn darslar va materiallar
+
+Barcha endpointlar auth talab qiladi (Cambridge ro'yxatidan tashqari). O'quvchi
+faqat o'z guruhi (yoki `group=null` — umumiy) kontentini ko'radi; ustoz hammasini.
+
+### O'quvchi
+
+| Endpoint | Method | Javob |
+|---|---|---|
+| `/lessons/overview/` | GET | `{group, group_type, is_teacher, playlists[], resources[]}` |
+| `/lessons/playlists/` | GET | `{playlists[]}` (`?group=` — ustoz uchun) |
+| `/lessons/playlists/<id>/` | GET | `{playlist, videos[]}` |
+| `/lessons/videos/<id>/` | GET | `{video, playlist, siblings[]}` |
+| `/lessons/videos/<id>/like/` | POST | `{liked, likes}` (toggle) |
+| `/lessons/videos/<id>/comments/` | GET/POST | `{enabled, count, comments[]}` / `{comment}` |
+| `/lessons/comments/<id>/delete/` | POST | `{ok}` (muallif yoki ustoz) |
+| `/lessons/comments/<id>/hide/` | POST | `{ok, is_hidden}` (faqat ustoz) |
+| `/lessons/resources/` | GET | `{resources[]}` (`?group=&kind=`) |
+| `/cambridge-mocks/` | GET | `{count, items[]}` (AllowAny) |
+| `/cambridge-mocks/<series>/<skill>/` | GET | payload (AllowAny) |
+
+Izohlar `allow_comments=false` bo'lsa POST 403 qaytaradi. Ustoz yashirgan izoh
+o'quvchiga ko'rinmaydi.
+
+### Ustoz paneli
+
+`POST /admin/lessons/` — `action`:
+
+- `save` — `{id?, title, description, group, cover_url, order, is_published}`
+- `delete`, `publish` — `{id, value?}`
+- `save_video` — `{id?, playlist, title, description, video_url, thumbnail_url, duration_seconds, order, is_published, allow_comments}`
+- `delete_video`, `video_publish`
+- `comment_hide`, `comment_delete` — `{id, value?}`
+
+`GET /admin/lessons/` → `{playlists[], groups[]}`
+`GET /admin/lessons/<id>/` → `{playlist, videos[]}`
+`GET /admin/lessons/videos/<id>/comments/` → `{video, comments[]}`
+
+`POST /admin/resources/` — `action`: `save` (`{id?, group, kind, title, description, url, order, is_published}`), `delete`, `publish`.
+`GET /admin/resources/` → `{resources[], groups[]}`
+`POST /admin/resources/upload/` — multipart `{file, kind: pdf|video|image}` → `{url, name, size}`.
+
+### Mock manbasi va qurilma
+
+- `GET/POST /admin/mocks/` — `source: "our" | "cambridge"`. GET javobida
+  `series[]` (Our Mock) va `cambridge_series[]` (Cambridge) alohida.
+- `GET /admin/mocks/<id>/` — `?source=cambridge`.
+- `GET /mocks/<series>/<skill>/` — `?source=cambridge` (Cambridge payload).
+- `GET /games/` va `GET /tools/` — `?device=desktop|mobile`; `device_type="both"`
+  elementlar ikkalasida ham chiqadi.
+- Admin `save` qabul qiladi: `device_type: "both" | "desktop" | "mobile"`.

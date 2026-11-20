@@ -11,6 +11,16 @@
 
 ## Bajarilgan
 
+### 2026-11-20 — onlayn darslar va guruh kontenti
+
+- [x] Modellar: LessonPlaylist, LessonVideo, VideoLike, VideoComment, GroupResource, CambridgeMock
+- [x] Migratsiya `0038_game_device_type_tool_device_type_groupresource_and_more.py`
+- [x] O'quvchi API: overview, pleylist, video, layk, izohlar (yashirish/o'chirish), materiallar
+- [x] Ustoz API: `/admin/lessons/`, `/admin/resources/`, fayl yuklash (PDF/video/rasm)
+- [x] Cambridge mocklar: alohida model, admin `source`, public ro'yxat va `?source=cambridge` orqali payload
+- [x] Game/Tool `device_type` + `?device=` filtri
+- [x] Testlar: LessonsApiTests, DeviceTargetingTests (12 ta) — barchasi yashil
+
 ### 2026-11-20 — examiner biometrik tasdiqlash (WebAuthn)
 
 - [x] `WebAuthnCredential` modeli + `0037` migratsiya

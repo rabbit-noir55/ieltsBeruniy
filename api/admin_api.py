@@ -16,6 +16,7 @@ from .game_ai import parse_game_meta, validate_game_html
 from .mock_schema import normalize_payload, validate_payload
 from .models import (
     Attendance,
+    CambridgeMock,
     DayOff,
     ExaminerLink,
     Game,
@@ -32,6 +33,14 @@ from .tool_ai import validate_tool_html
 
 def is_teacher(user):
     return user.is_authenticated and user.role == User.ROLE_TEACHER
+
+
+DEVICE_TYPES = {'both', 'desktop', 'mobile'}
+
+
+def _device_value(raw):
+    value = (raw or 'both').strip()
+    return value if value in DEVICE_TYPES else 'both'
 
 
 def teacher_only(view):
@@ -519,13 +528,15 @@ def league(request):
 def mocks(request):
     if request.method == 'POST':
         action = (request.data.get('action') or 'save').strip()
+        source = (request.data.get('source') or 'our').strip()
+        model = CambridgeMock if source == 'cambridge' else MockTest
 
         if action == 'delete':
-            MockTest.objects.filter(pk=request.data.get('id')).delete()
+            model.objects.filter(pk=request.data.get('id')).delete()
             return Response({'ok': True})
 
         if action == 'publish':
-            mock = get_object_or_404(MockTest, pk=request.data.get('id'))
+            mock = get_object_or_404(model, pk=request.data.get('id'))
             mock.is_published = bool(request.data.get('value', True))
             mock.save(update_fields=['is_published', 'updated_at'])
             return Response({'ok': True, 'is_published': mock.is_published})
@@ -541,7 +552,7 @@ def mocks(request):
             except (TypeError, ValueError):
                 series = 0
             if series <= 0:
-                series = (MockTest.objects.aggregate(value=Max('series_id'))['value'] or 0) + 1
+                series = (model.objects.aggregate(value=Max('series_id'))['value'] or 0) + 1
             try:
                 test_num = int(request.data.get('test_num') or 1)
             except (TypeError, ValueError):
@@ -587,7 +598,7 @@ def mocks(request):
             )
 
         mock_id = request.data.get('id')
-        existing = MockTest.objects.filter(pk=mock_id).first() if mock_id else None
+        existing = model.objects.filter(pk=mock_id).first() if mock_id else None
 
         skill = (request.data.get('skill') or (existing.skill if existing else 'listening')).lower()
         if skill not in ('listening', 'reading'):
@@ -629,7 +640,7 @@ def mocks(request):
             })
 
         title = (request.data.get('title') or normalized['meta'].get('title') or f'Mock {series}').strip()
-        mock, _created = MockTest.objects.update_or_create(
+        mock, _created = model.objects.update_or_create(
             skill=skill,
             series_id=series,
             test_num=test_num,
@@ -647,46 +658,46 @@ def mocks(request):
             'stats': validation.get('stats', {}),
         })
 
-    grouped = {}
-    # Mocklar ro'yxati uchun `payload` (katta JSON) kerak emas. Postgres'da
-    # savollar sonini bitta so'rovda hisoblaymiz, aks holda har bir mock
-    # uchun alohida payload so'rovi ketadi (juda sekin).
-    from django.db import connection
+    def _mock_rows(model):
+        # Ro'yxat uchun `payload` (katta JSON) kerak emas. Postgres'da savollar
+        # sonini bitta so'rovda hisoblaymiz.
+        from django.db import connection
+        from django.db.models import IntegerField
+        from django.db.models.expressions import RawSQL
 
-    from django.db.models import IntegerField
-    from django.db.models.expressions import RawSQL
-
-    mocks_qs = MockTest.objects.defer('payload')
-    if connection.vendor == 'postgresql':
-        mocks_qs = mocks_qs.annotate(
-            qcount=RawSQL(
-                "(SELECT count(*) FROM jsonb_object_keys("
-                "CASE WHEN jsonb_typeof(payload->'answer_key') = 'object' "
-                "THEN payload->'answer_key' ELSE '{}'::jsonb END))",
-                [],
-                output_field=IntegerField(),
+        queryset = model.objects.defer('payload')
+        if connection.vendor == 'postgresql':
+            queryset = queryset.annotate(
+                qcount=RawSQL(
+                    "(SELECT count(*) FROM jsonb_object_keys("
+                    "CASE WHEN jsonb_typeof(payload->'answer_key') = 'object' "
+                    "THEN payload->'answer_key' ELSE '{}'::jsonb END))",
+                    [],
+                    output_field=IntegerField(),
+                )
             )
-        )
-    else:
-        mocks_qs = mocks_qs.defer('payload')
 
-    for m in mocks_qs:
-        qcount = getattr(m, 'qcount', None)
-        grouped.setdefault(m.series_id, {})[m.skill] = {
-            'id': m.id,
-            'skill': m.skill,
-            'series': m.series_id,
-            'test_num': m.test_num,
-            'title': m.title,
-            'questions': qcount if qcount is not None else m.question_count,
-            'is_published': m.is_published,
-            'updated_at': m.updated_at.strftime('%Y-%m-%d'),
-        }
-    return Response({
-        'series': [
+        grouped = {}
+        for item in queryset:
+            qcount = getattr(item, 'qcount', None)
+            grouped.setdefault(item.series_id, {})[item.skill] = {
+                'id': item.id,
+                'skill': item.skill,
+                'series': item.series_id,
+                'test_num': item.test_num,
+                'title': item.title,
+                'questions': qcount if qcount is not None else item.question_count,
+                'is_published': item.is_published,
+                'updated_at': item.updated_at.strftime('%Y-%m-%d'),
+            }
+        return [
             {'series': series, 'skills': skills}
             for series, skills in sorted(grouped.items())
         ]
+
+    return Response({
+        'series': _mock_rows(MockTest),
+        'cambridge_series': _mock_rows(CambridgeMock),
     })
 
 
@@ -694,7 +705,9 @@ def mocks(request):
 @permission_classes([permissions.IsAuthenticated])
 @teacher_only
 def mock_detail(request, mock_id):
-    mock = get_object_or_404(MockTest, pk=mock_id)
+    source = (request.query_params.get('source') or 'our').strip()
+    model = CambridgeMock if source == 'cambridge' else MockTest
+    mock = get_object_or_404(model, pk=mock_id)
     return Response({
         'id': mock.id,
         'skill': mock.skill,
@@ -774,6 +787,7 @@ def games(request):
             'config': config,
             'icon': (request.data.get('icon') or meta.get('icon') or '')[:12000],
             'colors': colors,
+            'device_type': _device_value(request.data.get('device_type')),
         }
         if request.data.get('is_active') is not None:
             fields['is_active'] = bool(request.data.get('is_active'))
@@ -810,6 +824,7 @@ def games(request):
             'colors': g.colors,
             'is_active': g.is_active,
             'order': g.order,
+            'device_type': g.device_type,
             'plays': g.plays,
             'players': g.players,
             'size_kb': max(1, len(g.html_code.encode('utf-8')) // 1024),
@@ -833,6 +848,7 @@ def game_detail(request, game_id):
         'colors': game.colors,
         'is_active': game.is_active,
         'order': game.order,
+        'device_type': game.device_type,
     })
 
 
@@ -929,6 +945,7 @@ def tools(request):
             'config': config,
             'icon': (request.data.get('icon') or meta.get('icon') or '')[:12000],
             'colors': colors,
+            'device_type': _device_value(request.data.get('device_type')),
         }
         if request.data.get('is_active') is not None:
             fields['is_active'] = bool(request.data.get('is_active'))
@@ -962,6 +979,7 @@ def tools(request):
             'colors': t.colors,
             'is_active': t.is_active,
             'order': t.order,
+            'device_type': t.device_type,
             'users': t.users,
             'size_kb': max(1, len(t.html_code.encode('utf-8')) // 1024),
             'created_at': t.created_at.strftime('%Y-%m-%d'),
@@ -984,6 +1002,7 @@ def tool_detail(request, tool_id):
         'colors': tool.colors,
         'is_active': tool.is_active,
         'order': tool.order,
+        'device_type': tool.device_type,
     })
 
 

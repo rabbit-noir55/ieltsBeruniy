@@ -2,7 +2,15 @@ from django.urls import include, path
 from django.views.decorators.csrf import csrf_exempt
 from rest_framework.routers import DefaultRouter
 
-from . import admin_api, competition, panel_views, telegram, views
+from . import (
+    admin_api,
+    admin_content,
+    competition,
+    lessons,
+    panel_views,
+    telegram,
+    views,
+)
 
 router = DefaultRouter()
 router.register('results', views.ResultViewSet, basename='result')
@@ -36,6 +44,62 @@ urlpatterns = [
         name='webauthn_auth_options',
     ),
     path('auth/webauthn/remove/', views.webauthn_remove, name='webauthn_remove'),
+
+    # Onlayn darslar
+    path('lessons/overview/', lessons.lessons_overview, name='lessons_overview'),
+    path('lessons/playlists/', lessons.playlists, name='lesson_playlists'),
+    path(
+        'lessons/playlists/<int:playlist_id>/',
+        lessons.playlist_detail,
+        name='lesson_playlist_detail',
+    ),
+    path('lessons/videos/<int:video_id>/', lessons.video_detail, name='lesson_video'),
+    path(
+        'lessons/videos/<int:video_id>/like/',
+        lessons.video_like,
+        name='lesson_video_like',
+    ),
+    path(
+        'lessons/videos/<int:video_id>/comments/',
+        lessons.video_comments,
+        name='lesson_video_comments',
+    ),
+    path(
+        'lessons/comments/<int:comment_id>/delete/',
+        lessons.comment_delete,
+        name='lesson_comment_delete',
+    ),
+    path(
+        'lessons/comments/<int:comment_id>/hide/',
+        lessons.comment_hide,
+        name='lesson_comment_hide',
+    ),
+    path('lessons/resources/', lessons.resources, name='lesson_resources'),
+    path('cambridge-mocks/', lessons.cambridge_mocks_list, name='cambridge_mocks'),
+    path(
+        'cambridge-mocks/<int:series>/<str:skill>/',
+        lessons.cambridge_mock_detail,
+        name='cambridge_mock_detail',
+    ),
+
+    # Ustoz paneli: kontent
+    path('admin/lessons/', admin_content.lessons, name='admin_lessons'),
+    path(
+        'admin/lessons/videos/<int:video_id>/comments/',
+        admin_content.lesson_video_comments,
+        name='admin_lesson_comments',
+    ),
+    path(
+        'admin/lessons/<int:playlist_id>/',
+        admin_content.lesson_detail,
+        name='admin_lesson_detail',
+    ),
+    path('admin/resources/', admin_content.resources, name='admin_resources'),
+    path(
+        'admin/resources/upload/',
+        admin_content.resource_upload,
+        name='admin_resource_upload',
+    ),
 
     # Admin API (React panel)
     path('admin/summary/', admin_api.summary, name='admin_summary'),

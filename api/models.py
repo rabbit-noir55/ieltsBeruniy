@@ -274,6 +274,15 @@ class Game(models.Model):
     colors = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)
+    device_type = models.CharField(
+        max_length=10, default='both',
+        choices=[
+            ('both', 'Barcha qurilmalar'),
+            ('desktop', 'Kompyuter'),
+            ('mobile', 'Mobil'),
+        ],
+        help_text="O'yin qaysi qurilmalarda ko'rinadi",
+    )
     created_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='created_games',
@@ -315,6 +324,15 @@ class Tool(models.Model):
     colors = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
     order = models.PositiveIntegerField(default=0)
+    device_type = models.CharField(
+        max_length=10, default='both',
+        choices=[
+            ('both', 'Barcha qurilmalar'),
+            ('desktop', 'Kompyuter'),
+            ('mobile', 'Mobil'),
+        ],
+        help_text="Tool qaysi qurilmalarda ko'rinadi",
+    )
     created_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='created_tools',
@@ -668,3 +686,162 @@ class WebAuthnCredential(models.Model):
 
     def __str__(self):
         return f'{self.user} · {self.credential_id[:12]}'
+
+
+class LessonPlaylist(models.Model):
+    """Guruh uchun onlayn darslar to'plami (video pleylist)."""
+
+    group = models.ForeignKey(
+        UserGroup, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='lesson_playlists',
+        help_text="Bo'sh bo'lsa — barcha guruhlarga ko'rinadi",
+    )
+    title = models.CharField(max_length=150)
+    description = models.TextField(blank=True, default='')
+    cover_data = models.TextField(
+        blank=True, default='', help_text='Rasm URL yoki data URL',
+    )
+    order = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_playlists',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.title
+
+
+class LessonVideo(models.Model):
+    """Pleylist ichidagi bitta video dars."""
+
+    playlist = models.ForeignKey(
+        LessonPlaylist, on_delete=models.CASCADE, related_name='videos'
+    )
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default='')
+    video_url = models.TextField(
+        blank=True, default='', help_text='MP4 yoki YouTube havolasi',
+    )
+    thumbnail_data = models.TextField(blank=True, default='')
+    duration_seconds = models.PositiveIntegerField(default=0)
+    order = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=True)
+    allow_comments = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.title
+
+
+class VideoLike(models.Model):
+    video = models.ForeignKey(
+        LessonVideo, on_delete=models.CASCADE, related_name='likes'
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='video_likes'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['video', 'user'], name='unique_video_like'
+            ),
+        ]
+
+
+class VideoComment(models.Model):
+    video = models.ForeignKey(
+        LessonVideo, on_delete=models.CASCADE, related_name='comments'
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='video_comments'
+    )
+    text = models.TextField()
+    is_hidden = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.user_id} · {self.video_id}'
+
+
+class GroupResource(models.Model):
+    """Guruh uchun qo'shimcha material: PDF kitob, havola yoki mock."""
+
+    KIND_CHOICES = [
+        ('pdf', 'PDF kitob'),
+        ('link', 'Havola'),
+        ('mock', 'Mock'),
+        ('video', 'Video'),
+    ]
+
+    group = models.ForeignKey(
+        UserGroup, on_delete=models.CASCADE, related_name='resources'
+    )
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='pdf')
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True, default='')
+    url = models.TextField(blank=True, default='')
+    order = models.PositiveIntegerField(default=0)
+    is_published = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_resources',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return f'{self.group} · {self.title}'
+
+
+class CambridgeMock(models.Model):
+    """Ustoz yuklagan Cambridge mock testi (ourmock/v2 payload)."""
+
+    skill = models.CharField(max_length=20, choices=MockTest.SKILL_CHOICES)
+    series_id = models.PositiveIntegerField()
+    test_num = models.PositiveIntegerField(default=1)
+    title = models.CharField(max_length=200, blank=True, default='')
+    payload = models.JSONField()
+    is_published = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='created_cambridge_mocks',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['series_id', 'skill']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['skill', 'series_id', 'test_num'],
+                name='unique_cambridge_mock',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Cambridge {self.series_id} — {self.skill} (t{self.test_num})'
+
+    @property
+    def question_count(self):
+        try:
+            return len(self.payload.get('answer_key') or {})
+        except Exception:
+            return 0

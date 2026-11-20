@@ -17,8 +17,9 @@ from rest_framework.test import APIClient, APITestCase
 from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
-    Attendance, DayOff, ExaminerLink, ScanEvent, TaskCheck, TestResult, User,
-    UserGroup, WebAuthnCredential, Week,
+    Attendance, CambridgeMock, DayOff, ExaminerLink, Game, GroupResource,
+    LessonPlaylist, LessonVideo, ScanEvent, TaskCheck, TestResult, Tool, User,
+    UserGroup, VideoComment, VideoLike, WebAuthnCredential, Week,
 )
 
 
@@ -1811,3 +1812,210 @@ class WebAuthnTests(APITestCase):
         self.assertEqual(self._register().status_code, 200)
         after = self.client.get(reverse('me'))
         self.assertTrue(after.data['has_biometric'])
+
+
+class LessonsApiTests(APITestCase):
+    """Onlayn darslar: guruh scoping, layk, izoh va materiallar."""
+
+    def setUp(self):
+        cache.clear()
+        self.group = UserGroup.objects.create(
+            name='Lessons IELTS', slug='lessons-ielts', group_type='ielts'
+        )
+        self.other_group = UserGroup.objects.create(
+            name='Lessons Round', slug='lessons-round', group_type='roundup'
+        )
+        self.teacher = create_test_user(
+            'lessons_teacher@test.com', role=User.ROLE_TEACHER
+        )
+        self.student = create_test_user(
+            'lessons_student@test.com', role=User.ROLE_STUDENT, group=self.group
+        )
+        self.outsider = create_test_user(
+            'lessons_outsider@test.com', role=User.ROLE_STUDENT, group=self.other_group
+        )
+        self.teacher_client = authed_client(Token.objects.create(user=self.teacher))
+        self.student_client = authed_client(Token.objects.create(user=self.student))
+        self.outsider_client = authed_client(Token.objects.create(user=self.outsider))
+
+        playlist = self.teacher_client.post(reverse('admin_lessons'), {
+            'action': 'save',
+            'title': 'Dars 1',
+            'description': 'Kirish',
+            'group': self.group.id,
+        }, format='json')
+        self.assertEqual(playlist.status_code, 200, playlist.data)
+        self.playlist_id = playlist.data['id']
+
+        video = self.teacher_client.post(reverse('admin_lessons'), {
+            'action': 'save_video',
+            'playlist': self.playlist_id,
+            'title': 'Video 1',
+            'video_url': 'https://example.com/v.mp4',
+            'allow_comments': True,
+        }, format='json')
+        self.assertEqual(video.status_code, 200, video.data)
+        self.video_id = video.data['id']
+
+    def test_students_see_only_their_group_playlists(self):
+        mine = self.student_client.get(reverse('lessons_overview'))
+        self.assertEqual(mine.status_code, 200)
+        self.assertEqual(len(mine.data['playlists']), 1)
+
+        other = self.outsider_client.get(reverse('lessons_overview'))
+        self.assertEqual(other.data['playlists'], [])
+
+        teacher = self.teacher_client.get(reverse('lessons_overview'))
+        self.assertEqual(len(teacher.data['playlists']), 1)
+
+    def test_playlist_detail_blocks_other_group(self):
+        url = reverse('lesson_playlist_detail', args=[self.playlist_id])
+        self.assertEqual(self.student_client.get(url).status_code, 200)
+        self.assertEqual(self.outsider_client.get(url).status_code, 403)
+
+    def test_like_toggle(self):
+        url = reverse('lesson_video_like', args=[self.video_id])
+        first = self.student_client.post(url)
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first.data['liked'])
+        self.assertEqual(first.data['likes'], 1)
+
+        second = self.student_client.post(url)
+        self.assertFalse(second.data['liked'])
+        self.assertEqual(second.data['likes'], 0)
+
+    def test_comments_flow_and_teacher_hide(self):
+        url = reverse('lesson_video_comments', args=[self.video_id])
+        created = self.student_client.post(
+            url, {'text': "Zo'r dars!"}, format='json'
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        comment_id = created.data['comment']['id']
+
+        listed = self.student_client.get(url)
+        self.assertEqual(listed.data['count'], 1)
+        self.assertEqual(listed.data['comments'][0]['text'], "Zo'r dars!")
+        self.assertEqual(self.outsider_client.get(url).status_code, 403)
+
+        hide = self.teacher_client.post(
+            reverse('lesson_comment_hide', args=[comment_id]), {}, format='json'
+        )
+        self.assertEqual(hide.status_code, 200)
+        self.assertEqual(self.student_client.get(url).data['count'], 0)
+        self.assertEqual(self.teacher_client.get(url).data['count'], 1)
+
+        delete = self.teacher_client.post(
+            reverse('lesson_comment_delete', args=[comment_id])
+        )
+        self.assertEqual(delete.status_code, 200)
+        self.assertFalse(VideoComment.objects.filter(pk=comment_id).exists())
+
+    def test_comments_disabled(self):
+        updated = self.teacher_client.post(reverse('admin_lessons'), {
+            'action': 'save_video',
+            'id': self.video_id,
+            'playlist': self.playlist_id,
+            'title': 'Video 1',
+            'video_url': 'https://example.com/v.mp4',
+            'allow_comments': False,
+        }, format='json')
+        self.assertEqual(updated.status_code, 200, updated.data)
+
+        response = self.student_client.post(
+            reverse('lesson_video_comments', args=[self.video_id]),
+            {'text': 'Salom'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_student_cannot_use_admin_content(self):
+        self.assertEqual(
+            self.student_client.get(reverse('admin_lessons')).status_code, 403
+        )
+        self.assertEqual(
+            self.student_client.get(reverse('admin_resources')).status_code, 403
+        )
+
+    def test_resources_are_group_scoped(self):
+        created = self.teacher_client.post(reverse('admin_resources'), {
+            'action': 'save',
+            'group': self.group.id,
+            'kind': 'pdf',
+            'title': 'Round Up 1',
+            'url': 'https://example.com/book.pdf',
+        }, format='json')
+        self.assertEqual(created.status_code, 200, created.data)
+
+        mine = self.student_client.get(reverse('lesson_resources'))
+        self.assertEqual(len(mine.data['resources']), 1)
+        self.assertEqual(mine.data['resources'][0]['kind'], 'pdf')
+
+        other = self.outsider_client.get(reverse('lesson_resources'))
+        self.assertEqual(other.data['resources'], [])
+
+    def test_cambridge_mock_public_endpoints(self):
+        mock = CambridgeMock.objects.create(
+            skill='reading',
+            series_id=18,
+            test_num=2,
+            title='Cambridge 18',
+            payload={'meta': {'title': 'C'}, 'answer_key': {'1': ['a']}},
+        )
+        anonymous = APIClient()
+        listed = anonymous.get(reverse('cambridge_mocks'))
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(listed.data['count'], 1)
+
+        detail = anonymous.get(
+            reverse('cambridge_mock_detail', args=[18, 'reading'])
+        )
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data['id'], mock.id)
+
+    def test_admin_mock_list_includes_cambridge(self):
+        CambridgeMock.objects.create(
+            skill='listening', series_id=17, test_num=1, title='C17', payload={},
+        )
+        response = self.teacher_client.get(reverse('admin_mocks'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data['cambridge_series']), 1)
+
+
+class DeviceTargetingTests(APITestCase):
+    """O'yin/tool qurilma bo'yicha filtrlanishi."""
+
+    def setUp(self):
+        Game.objects.create(title='Desktop game', html_code='<html></html>', device_type='desktop')
+        Game.objects.create(title='Mobile game', html_code='<html></html>', device_type='mobile')
+        Game.objects.create(title='Both game', html_code='<html></html>', device_type='both')
+        Tool.objects.create(title='Desktop tool', html_code='<html></html>', device_type='desktop')
+        Tool.objects.create(title='Mobile tool', html_code='<html></html>', device_type='mobile')
+
+    def test_games_filter_by_device(self):
+        client = APIClient()
+        mobile = client.get(reverse('games_list') + '?device=mobile')
+        titles = {item['title'] for item in mobile.data['items']}
+        self.assertEqual(titles, {'Mobile game', 'Both game'})
+
+        desktop = client.get(reverse('games_list') + '?device=desktop')
+        titles = {item['title'] for item in desktop.data['items']}
+        self.assertEqual(titles, {'Desktop game', 'Both game'})
+
+        self.assertEqual(client.get(reverse('games_list')).data['count'], 3)
+
+    def test_tools_filter_by_device(self):
+        client = APIClient()
+        mobile = client.get(reverse('tools_list') + '?device=mobile')
+        titles = {item['title'] for item in mobile.data['items']}
+        self.assertEqual(titles, {'Mobile tool'})
+
+        desktop = client.get(reverse('tools_list') + '?device=desktop')
+        titles = {item['title'] for item in desktop.data['items']}
+        self.assertEqual(titles, {'Desktop tool'})
+
+    def test_admin_payload_has_device_type(self):
+        teacher = create_test_user('device_teacher@test.com', role=User.ROLE_TEACHER)
+        client = authed_client(Token.objects.create(user=teacher))
+        response = client.get(reverse('admin_games'))
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('device_type', response.data['games'][0])
