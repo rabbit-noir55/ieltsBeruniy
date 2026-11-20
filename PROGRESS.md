@@ -32,7 +32,7 @@
 - [x] Endpointlar: `register/options`, `register`, `options`, `remove`; `UserSerializer.has_biometric`
 - [x] `toggle_check`: `auth_method: "biometric"` — imzo serverda tekshiriladi; PIN fallback saqlanadi
 - [x] 9 ta test (haqiqiy ECDSA imzo bilan): ro'yxatdan o'tish, toggle, qayta ishlatish, xato imzo/origin/UV, o'chirish
-- [ ] Diqqat: lokal `.env` Neon'ga ulanadi — `migrate` production klasterida bajarilishi kerak
+- [x] Diqqat: lokal `.env` Neon'ga ulanadi — `0037` va `0038` migratsiyalar shu bazaga qo'llandi (2026-11-20)
 
 ### 2026-11-19 — auth va PIN tuzatishlari
 
