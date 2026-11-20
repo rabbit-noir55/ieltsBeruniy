@@ -20,8 +20,11 @@ from django.conf import settings
 from .attendance import distance_m, is_lesson_day, now_tashkent
 from .permissions import BLOCKED_MESSAGE
 from .throttles import AuthThrottle
-from . import pin_guard
-from .models import Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup
+from . import pin_guard, webauthn
+from .models import (
+    Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup,
+    WebAuthnCredential,
+)
 from .serializers import (
     RegisterSerializer,
     TestResultSerializer,
@@ -267,6 +270,135 @@ def set_pin(request):
     request.user.set_pin(pin)
     request.user.save(update_fields=['pin_hash'])
     return Response({'ok': True, 'has_pin': True})
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def webauthn_register_options(request):
+    """Biometrik qurilmani ulash uchun WebAuthn parametrlari."""
+    origin = request.headers.get('Origin', '')
+    return Response({
+        'challenge': webauthn.make_challenge(request.user, 'register'),
+        'rp': {
+            'id': webauthn.rp_id_for_origin(origin),
+            'name': webauthn.rp_name(),
+        },
+        'user': {
+            'id': webauthn.b64url_encode(str(request.user.pk).encode('utf-8')),
+            'name': request.user.email or request.user.username,
+            'displayName': request.user.full_name or request.user.username,
+        },
+        'pubKeyCredParams': [
+            {'type': 'public-key', 'alg': -7},
+            {'type': 'public-key', 'alg': -257},
+        ],
+        'timeout': 60000,
+        'attestation': 'none',
+        'authenticatorSelection': {
+            'authenticatorAttachment': 'platform',
+            'residentKey': 'preferred',
+            'userVerification': 'required',
+        },
+        'excludeCredentials': [
+            {
+                'type': 'public-key',
+                'id': credential.credential_id,
+                'transports': credential.transport_list,
+            }
+            for credential in request.user.webauthn_credentials.all()
+        ],
+    })
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def webauthn_register(request):
+    """`navigator.credentials.create()` natijasini tekshirib saqlaydi."""
+    try:
+        data = webauthn.verify_registration(request.data, request.user)
+    except webauthn.WebAuthnError as exc:
+        return Response(
+            {'detail': f'Biometrik qurilma ulanmadi: {exc}'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    credential = WebAuthnCredential.objects.filter(
+        credential_id=data['credential_id']
+    ).first()
+    if credential and credential.user_id != request.user.pk:
+        return Response(
+            {'detail': "Bu qurilma boshqa hisobga bog'langan."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    transports = request.data.get('transports') or []
+    if isinstance(transports, list):
+        transports = ','.join(str(item) for item in transports if item)
+    else:
+        transports = str(transports)
+
+    if credential:
+        credential.public_key = data['public_key']
+        credential.sign_count = data['sign_count']
+        credential.transports = transports[:100]
+        credential.save(update_fields=['public_key', 'sign_count', 'transports'])
+    else:
+        credential = WebAuthnCredential.objects.create(
+            user=request.user,
+            credential_id=data['credential_id'],
+            public_key=data['public_key'],
+            sign_count=data['sign_count'],
+            transports=transports[:100],
+            label=(request.data.get('label') or '')[:100],
+        )
+    return Response({
+        'ok': True,
+        'has_biometric': True,
+        'credential_id': credential.credential_id,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def webauthn_auth_options(request):
+    """Biometrik tasdiqlash uchun challenge va ruxsat etilgan kalitlar."""
+    credentials = list(request.user.webauthn_credentials.all())
+    if not credentials:
+        return Response(
+            {'detail': 'Biometrik qurilma ulanmagan.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    origin = request.headers.get('Origin', '')
+    return Response({
+        'challenge': webauthn.make_challenge(request.user, 'auth'),
+        'rpId': webauthn.rp_id_for_origin(origin),
+        'timeout': 60000,
+        'userVerification': 'required',
+        'allowCredentials': [
+            {
+                'type': 'public-key',
+                'id': credential.credential_id,
+                'transports': credential.transport_list,
+            }
+            for credential in credentials
+        ],
+    })
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def webauthn_remove(request):
+    """Biometrik qurilmani o'chiradi (bittasi yoki hammasi)."""
+    queryset = request.user.webauthn_credentials.all()
+    credential_id = (request.data.get('credential_id') or '').strip()
+    if credential_id:
+        queryset = queryset.filter(credential_id=credential_id)
+    removed, _ = queryset.delete()
+    return Response({
+        'ok': True,
+        'removed': removed,
+        'has_biometric': request.user.webauthn_credentials.exists(),
+    })
 
 
 class ResultViewSet(viewsets.ModelViewSet):

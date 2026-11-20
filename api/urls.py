@@ -24,6 +24,18 @@ urlpatterns = [
     path('auth/me/', views.me, name='me'),
     path('auth/change-password/', views.change_password, name='change_password'),
     path('auth/set-pin/', views.set_pin, name='set_pin'),
+    path(
+        'auth/webauthn/register/options/',
+        views.webauthn_register_options,
+        name='webauthn_register_options',
+    ),
+    path('auth/webauthn/register/', views.webauthn_register, name='webauthn_register'),
+    path(
+        'auth/webauthn/options/',
+        views.webauthn_auth_options,
+        name='webauthn_auth_options',
+    ),
+    path('auth/webauthn/remove/', views.webauthn_remove, name='webauthn_remove'),
 
     # Admin API (React panel)
     path('admin/summary/', admin_api.summary, name='admin_summary'),

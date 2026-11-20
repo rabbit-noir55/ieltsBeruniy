@@ -11,6 +11,15 @@
 
 ## Bajarilgan
 
+### 2026-11-20 — examiner biometrik tasdiqlash (WebAuthn)
+
+- [x] `WebAuthnCredential` modeli + `0037` migratsiya
+- [x] `api/webauthn.py`: CBOR, stateless challenge (HMAC), ES256 (P-256) va RS256 tekshiruvi — tashqi paketsiz
+- [x] Endpointlar: `register/options`, `register`, `options`, `remove`; `UserSerializer.has_biometric`
+- [x] `toggle_check`: `auth_method: "biometric"` — imzo serverda tekshiriladi; PIN fallback saqlanadi
+- [x] 9 ta test (haqiqiy ECDSA imzo bilan): ro'yxatdan o'tish, toggle, qayta ishlatish, xato imzo/origin/UV, o'chirish
+- [ ] Diqqat: lokal `.env` Neon'ga ulanadi — `migrate` production klasterida bajarilishi kerak
+
 ### 2026-11-19 — auth va PIN tuzatishlari
 
 - [x] `google_login`: yangi user `set_unusable_password()` bilan yaratiladi; `password_plain`ga random parol yozilmaydi

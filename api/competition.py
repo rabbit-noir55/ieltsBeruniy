@@ -12,8 +12,8 @@ from rest_framework import permissions, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from . import pin_guard
-from .models import ExaminerLink, TaskCheck, User, Week
+from . import pin_guard, webauthn
+from .models import ExaminerLink, TaskCheck, User, Week, WebAuthnCredential
 
 SKILLS = [c[0] for c in TaskCheck.SKILL_CHOICES]
 POINTS = TaskCheck.POINTS
@@ -153,6 +153,7 @@ def leaderboard(request):
         'is_teacher': request.user.role == User.ROLE_TEACHER,
         'is_examiner': bool(getattr(request.user, 'is_examiner', False)),
         'has_pin': request.user.has_pin,
+        'has_biometric': request.user.webauthn_credentials.exists(),
         'rows': rows,
     })
 
@@ -228,26 +229,55 @@ def toggle_check(request):
             status=status.HTTP_403_FORBIDDEN,
         )
 
-    # Examiner PIN himoyasi — faqat o'quvchi-examinerlar uchun (ustoz emas).
+    # Examiner tasdiqlash — biometrik (WebAuthn) yoki 4 xonali PIN.
     if user.role != User.ROLE_TEACHER and getattr(user, 'is_examiner', False):
-        if not user.has_pin:
-            return Response(
-                {'detail': "Avval 4 xonali PIN o'rnating: Sozlamalar → Examiner PIN."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        pin = str(request.data.get('pin') or '').strip()
-        if pin_guard.is_locked(user):
-            return Response(
-                {'detail': pin_guard.LOCKED_MESSAGE},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
-            )
-        if not user.check_pin(pin):
-            pin_guard.record_failure(user)
-            return Response(
-                {'detail': "PIN noto'g'ri."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
-        pin_guard.reset(user)
+        method = (request.data.get('auth_method') or 'pin').strip()
+        if method == 'biometric':
+            payload = request.data.get('webauthn') or {}
+            credential = WebAuthnCredential.objects.filter(
+                user=user,
+                credential_id=str(payload.get('credential_id') or ''),
+            ).first()
+            if not credential:
+                return Response(
+                    {'detail': 'Biometrik qurilma topilmadi.'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            try:
+                sign_count = webauthn.verify_assertion(payload, user, credential)
+            except webauthn.WebAuthnError as exc:
+                return Response(
+                    {'detail': f'Biometrik tasdiqlash amalga oshmadi: {exc}'},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if sign_count > credential.sign_count:
+                credential.sign_count = sign_count
+            credential.last_used_at = timezone.now()
+            credential.save(update_fields=['sign_count', 'last_used_at'])
+        else:
+            if not user.has_pin:
+                return Response(
+                    {
+                        'detail': (
+                            "Avval 4 xonali PIN o'rnating yoki biometrik "
+                            'tasdiqlashni yoqing: Sozlamalar.'
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            pin = str(request.data.get('pin') or '').strip()
+            if pin_guard.is_locked(user):
+                return Response(
+                    {'detail': pin_guard.LOCKED_MESSAGE},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            if not user.check_pin(pin):
+                pin_guard.record_failure(user)
+                return Response(
+                    {'detail': "PIN noto'g'ri."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            pin_guard.reset(user)
 
     week_id = request.data.get('week')
     if week_id:

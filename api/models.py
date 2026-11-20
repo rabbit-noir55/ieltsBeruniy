@@ -639,3 +639,32 @@ class TelegramLoginRequest(models.Model):
 
     def __str__(self):
         return f'TG login {self.created_at:%Y-%m-%d %H:%M}'
+
+
+class WebAuthnCredential(models.Model):
+    """Examiner platforma autentifikatori (barmoq izi / yuz / Windows Hello).
+
+    `credential_id` va ommaviy kalit WebAuthn ro'yxatdan o'tishda olinadi;
+    har bir baho qo'yishda imzo shu kalit bilan tekshiriladi.
+    """
+
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='webauthn_credentials'
+    )
+    credential_id = models.CharField(max_length=255, unique=True)
+    public_key = models.JSONField()
+    sign_count = models.PositiveBigIntegerField(default=0)
+    transports = models.CharField(max_length=100, blank=True, default='')
+    label = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    @property
+    def transport_list(self):
+        return [item for item in self.transports.split(',') if item]
+
+    def __str__(self):
+        return f'{self.user} · {self.credential_id[:12]}'

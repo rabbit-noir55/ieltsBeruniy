@@ -301,3 +301,18 @@ TEACHER_EMAILS = sorted({
     ),
 })
 ATTENDANCE_WINDOW_MIN = int(os.environ.get('ATTENDANCE_WINDOW_MIN', '15'))
+
+# WebAuthn (examiner biometrik tasdiqlash).
+# RP ID — frontend domenining registrable qismi; origin'lar aniq ro'yxat.
+WEBAUTHN_RP_ID = os.environ.get('WEBAUTHN_RP_ID', 'ieltsberuniy.netlify.app')
+WEBAUTHN_RP_NAME = os.environ.get('WEBAUTHN_RP_NAME', 'IELTS Beruniy')
+WEBAUTHN_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        'WEBAUTHN_ORIGINS',
+        'https://ieltsberuniy.netlify.app,'
+        'http://localhost:5173,http://127.0.0.1:5173,'
+        'http://localhost:4173,http://127.0.0.1:4173',
+    ).split(',')
+    if origin.strip()
+]

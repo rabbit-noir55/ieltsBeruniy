@@ -1,7 +1,11 @@
+import hashlib
+import json
+import secrets
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.contrib.auth import authenticate
 from django.core import signing
 from django.core.cache import cache
@@ -10,10 +14,11 @@ from django.urls import reverse
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
+from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
     Attendance, DayOff, ExaminerLink, ScanEvent, TaskCheck, TestResult, User,
-    UserGroup, Week,
+    UserGroup, WebAuthnCredential, Week,
 )
 
 
@@ -1568,3 +1573,241 @@ class TelegramLoginTests(APITestCase):
         self.assertEqual(polled.status_code, 200, polled.data)
         user.refresh_from_db()
         self.assertEqual(user.telegram_id, 777002)
+
+
+# ── WebAuthn test yordamchilari ──────────────────────────────────────────────
+
+
+def _cbor_head(major, length):
+    if length < 24:
+        return bytes([(major << 5) | length])
+    if length < 256:
+        return bytes([(major << 5) | 24, length])
+    if length < 65536:
+        return bytes([(major << 5) | 25]) + length.to_bytes(2, 'big')
+    return bytes([(major << 5) | 26]) + length.to_bytes(4, 'big')
+
+
+def cbor_encode(value):
+    if isinstance(value, bool):
+        return bytes([0xF5 if value else 0xF4])
+    if value is None:
+        return b'\xf6'
+    if isinstance(value, int):
+        if value >= 0:
+            return _cbor_head(0, value)
+        return _cbor_head(1, -1 - value)
+    if isinstance(value, bytes):
+        return _cbor_head(2, len(value)) + value
+    if isinstance(value, str):
+        raw = value.encode('utf-8')
+        return _cbor_head(3, len(raw)) + raw
+    if isinstance(value, list):
+        return _cbor_head(4, len(value)) + b''.join(cbor_encode(v) for v in value)
+    if isinstance(value, dict):
+        return _cbor_head(5, len(value)) + b''.join(
+            cbor_encode(key) + cbor_encode(item) for key, item in value.items()
+        )
+    raise TypeError(f'CBOR: {type(value)}')
+
+
+def _der_integer(value):
+    raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), 'big')
+    if raw[0] & 0x80:
+        raw = b'\x00' + raw
+    return b'\x02' + bytes([len(raw)]) + raw
+
+
+def ecdsa_sign(private_key, message):
+    digest = int.from_bytes(hashlib.sha256(message).digest(), 'big')
+    order = webauthn.P256_N
+    while True:
+        nonce = secrets.randbelow(order - 1) + 1
+        point = webauthn.point_mul(nonce, webauthn.P256_G)
+        r = point[0] % order
+        if not r:
+            continue
+        s = (pow(nonce, -1, order) * (digest + r * private_key)) % order
+        if s:
+            body = _der_integer(r) + _der_integer(s)
+            return b'\x30' + bytes([len(body)]) + body
+
+
+class WebAuthnTests(APITestCase):
+    """Examiner biometrik tasdiqlash (WebAuthn) oqimi."""
+
+    def setUp(self):
+        cache.clear()
+        self.group = UserGroup.objects.create(name='WA-League', slug='wa-league')
+        self.examiner = create_test_user(
+            'wa_examiner@test.com', role=User.ROLE_STUDENT, group=self.group
+        )
+        self.examiner.is_examiner = True
+        self.examiner.save(update_fields=['is_examiner'])
+        self.student = create_test_user(
+            'wa_student@test.com', role=User.ROLE_STUDENT, group=self.group
+        )
+        ExaminerLink.objects.create(examiner=self.examiner, student=self.student)
+
+        today = date.today()
+        Week.objects.create(
+            label='WA hafta',
+            start_date=today - timedelta(days=3),
+            end_date=today + timedelta(days=3),
+            is_active=True,
+        )
+
+        token = Token.objects.create(user=self.examiner)
+        self.client = authed_client(token)
+
+        self.origin = settings.WEBAUTHN_ORIGINS[0]
+        self.rp_id = settings.WEBAUTHN_RP_ID
+        self.credential_id = secrets.token_bytes(16)
+        self.private_key = secrets.randbelow(webauthn.P256_N - 1) + 1
+        self.public_point = webauthn.point_mul(
+            self.private_key, webauthn.P256_G
+        )
+
+    # ── Yordamchilar ─────────────────────────────────────────────────────────
+
+    def _cose_key(self):
+        return {
+            1: 2,
+            3: -7,
+            -1: 1,
+            -2: self.public_point[0].to_bytes(32, 'big'),
+            -3: self.public_point[1].to_bytes(32, 'big'),
+        }
+
+    def _register(self, origin=None, client_type='webauthn.create'):
+        options = self.client.post(reverse('webauthn_register_options'))
+        self.assertEqual(options.status_code, 200, options.data)
+        client_data = json.dumps({
+            'type': client_type,
+            'challenge': options.data['challenge'],
+            'origin': origin or self.origin,
+            'crossOrigin': False,
+        }).encode('utf-8')
+        auth_data = (
+            hashlib.sha256(self.rp_id.encode()).digest()
+            + bytes([0x45])  # UP + UV + AT
+            + (0).to_bytes(4, 'big')
+            + b'\x00' * 16
+            + len(self.credential_id).to_bytes(2, 'big')
+            + self.credential_id
+            + cbor_encode(self._cose_key())
+        )
+        attestation = cbor_encode({
+            'fmt': 'none',
+            'attStmt': {},
+            'authData': auth_data,
+        })
+        return self.client.post(reverse('webauthn_register'), {
+            'credential_id': webauthn.b64url_encode(self.credential_id),
+            'client_data_json': webauthn.b64url_encode(client_data),
+            'attestation_object': webauthn.b64url_encode(attestation),
+            'transports': ['internal'],
+        }, format='json')
+
+    def _assertion(self, private_key=None, origin=None, flags=0x05):
+        options = self.client.post(reverse('webauthn_auth_options'))
+        self.assertEqual(options.status_code, 200, options.data)
+        client_data = json.dumps({
+            'type': 'webauthn.get',
+            'challenge': options.data['challenge'],
+            'origin': origin or self.origin,
+            'crossOrigin': False,
+        }).encode('utf-8')
+        auth_data = (
+            hashlib.sha256(self.rp_id.encode()).digest()
+            + bytes([flags])
+            + (1).to_bytes(4, 'big')
+        )
+        signature = ecdsa_sign(
+            private_key or self.private_key,
+            auth_data + hashlib.sha256(client_data).digest(),
+        )
+        return {
+            'credential_id': webauthn.b64url_encode(self.credential_id),
+            'client_data_json': webauthn.b64url_encode(client_data),
+            'authenticator_data': webauthn.b64url_encode(auth_data),
+            'signature': webauthn.b64url_encode(signature),
+        }
+
+    def _toggle(self, payload, method='biometric'):
+        return self.client.post(reverse('competition_toggle'), {
+            'student': self.student.id,
+            'skill': 'writing',
+            'auth_method': method,
+            'webauthn': payload,
+        }, format='json')
+
+    # ── Testlar ──────────────────────────────────────────────────────────────
+
+    def test_register_and_biometric_toggle(self):
+        registered = self._register()
+        self.assertEqual(registered.status_code, 200, registered.data)
+        self.assertTrue(WebAuthnCredential.objects.filter(user=self.examiner).exists())
+
+        response = self._toggle(self._assertion())
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data['checked'])
+        self.assertTrue(TaskCheck.objects.filter(student=self.student).exists())
+
+    def test_same_assertion_can_be_reused(self):
+        """Bitta biometrik tasdiqlash bilan bir nechta ptichka qo'yiladi."""
+        self.assertEqual(self._register().status_code, 200)
+        payload = self._assertion()
+        self.assertEqual(self._toggle(payload).status_code, 200)
+        second = self._toggle(payload)
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertFalse(second.data['checked'])
+
+    def test_bad_signature_rejected(self):
+        self.assertEqual(self._register().status_code, 200)
+        other_key = secrets.randbelow(webauthn.P256_N - 1) + 1
+        response = self._toggle(self._assertion(private_key=other_key))
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(TaskCheck.objects.filter(student=self.student).exists())
+
+    def test_wrong_origin_rejected(self):
+        self.assertEqual(self._register().status_code, 200)
+        response = self._toggle(self._assertion(origin='https://evil.example'))
+        self.assertEqual(response.status_code, 403)
+
+    def test_user_verification_required(self):
+        self.assertEqual(self._register().status_code, 200)
+        response = self._toggle(self._assertion(flags=0x01))  # faqat UP
+        self.assertEqual(response.status_code, 403)
+
+    def test_registration_rejects_wrong_client_type(self):
+        response = self._register(client_type='webauthn.get')
+        self.assertEqual(response.status_code, 400)
+
+    def test_remove_credential(self):
+        self.assertEqual(self._register().status_code, 200)
+        payload = self._assertion()
+
+        removed = self.client.post(reverse('webauthn_remove'), {}, format='json')
+        self.assertEqual(removed.status_code, 200)
+        self.assertFalse(removed.data['has_biometric'])
+
+        options = self.client.post(reverse('webauthn_auth_options'))
+        self.assertEqual(options.status_code, 400)
+        self.assertEqual(self._toggle(payload).status_code, 403)
+
+    def test_options_require_auth(self):
+        anonymous = APIClient()
+        self.assertEqual(
+            anonymous.post(reverse('webauthn_register_options')).status_code, 401
+        )
+        self.assertEqual(
+            anonymous.post(reverse('webauthn_auth_options')).status_code, 401
+        )
+
+    def test_me_reports_has_biometric(self):
+        before = self.client.get(reverse('me'))
+        self.assertFalse(before.data['has_biometric'])
+        self.assertEqual(self._register().status_code, 200)
+        after = self.client.get(reverse('me'))
+        self.assertTrue(after.data['has_biometric'])

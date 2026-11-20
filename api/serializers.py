@@ -63,6 +63,7 @@ class UserGroupBriefSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(read_only=True)
     has_pin = serializers.BooleanField(read_only=True)
+    has_biometric = serializers.SerializerMethodField()
     group_detail = UserGroupBriefSerializer(source='group', read_only=True)
     group_id = serializers.PrimaryKeyRelatedField(
         queryset=UserGroup.objects.all(),
@@ -72,11 +73,15 @@ class UserSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
 
+    def get_has_biometric(self, obj):
+        return obj.webauthn_credentials.exists()
+
     class Meta:
         model = User
         fields = [
             'id', 'email', 'first_name', 'last_name', 'full_name',
-            'role', 'group', 'group_id', 'group_detail', 'is_blocked', 'has_pin', 'is_examiner',
+            'role', 'group', 'group_id', 'group_detail', 'is_blocked',
+            'has_pin', 'has_biometric', 'is_examiner',
         ]
         read_only_fields = ['id', 'email', 'role', 'is_blocked']
 
