@@ -172,8 +172,10 @@ Frontend **`code`** bo'yicha xabar tanlaydi, `error` ni to'g'ridan-to'g'ri ko'rs
 
 ## 6. Onlayn darslar va materiallar
 
-Barcha endpointlar auth talab qiladi (Cambridge ro'yxatidan tashqari). O'quvchi
-faqat o'z guruhi (yoki `group=null` — umumiy) kontentini ko'radi; ustoz hammasini.
+Barcha endpointlar auth talab qiladi (Cambridge ro'yxatidan tashqari). **Onlayn
+darslar (pleylistlar) barcha guruhlarga ochiq.** Materiallar guruh turi bo'yicha:
+IELTS → `mock`/`link`, Round Up → `pdf`/`link`, guruhsiz → hammasi. Ustoz barchasini
+ko'radi.
 
 ### O'quvchi
 
@@ -188,8 +190,8 @@ faqat o'z guruhi (yoki `group=null` — umumiy) kontentini ko'radi; ustoz hammas
 | `/lessons/comments/<id>/delete/` | POST | `{ok}` (muallif yoki ustoz) |
 | `/lessons/comments/<id>/hide/` | POST | `{ok, is_hidden}` (faqat ustoz) |
 | `/lessons/resources/` | GET | `{resources[]}` (`?group=&kind=`) |
-| `/cambridge-mocks/` | GET | `{count, items[]}` (AllowAny) |
-| `/cambridge-mocks/<series>/<skill>/` | GET | payload (AllowAny) |
+| `/cambridge-mocks/` | GET | `{count, items[]}` — `{id, series, test_num, skill, title}` (AllowAny) |
+| `/cambridge-mocks/<series>/<skill>/` | GET | payload (AllowAny); `?test=N` — aniq test |
 
 Izohlar `allow_comments=false` bo'lsa POST 403 qaytaradi. Ustoz yashirgan izoh
 o'quvchiga ko'rinmaydi.
@@ -217,7 +219,7 @@ o'quvchiga ko'rinmaydi.
 - `GET/POST /admin/mocks/` — `source: "our" | "cambridge"`. GET javobida
   `series[]` (Our Mock) va `cambridge_series[]` (Cambridge) alohida.
 - `GET /admin/mocks/<id>/` — `?source=cambridge`.
-- `GET /mocks/<series>/<skill>/` — `?source=cambridge` (Cambridge payload).
+- `GET /mocks/<series>/<skill>/` — `?source=cambridge&test=N` (Cambridge payload).
 - `GET /games/` va `GET /tools/` — `?device=desktop|mobile`; `device_type="both"`
   elementlar ikkalasida ham chiqadi.
 - Admin `save` qabul qiladi: `device_type: "both" | "desktop" | "mobile"`.

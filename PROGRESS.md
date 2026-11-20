@@ -20,6 +20,10 @@
 - [x] Cambridge mocklar: alohida model, admin `source`, public ro'yxat va `?source=cambridge` orqali payload
 - [x] Game/Tool `device_type` + `?device=` filtri
 - [x] Testlar: LessonsApiTests, DeviceTargetingTests (12 ta) — barchasi yashil
+- [x] Qoidalar: onlayn darslar barcha guruhlarga ochiq; materiallar guruh turi bo'yicha —
+      IELTS → mock, Round Up → PDF, guruhsiz → ikkisi ham
+- [x] Cambridge mocklar saytning Cambridge bo'limida: Home ro'yxati + Reading/Listening
+      avval yuklanganini (`?source=cambridge&test=N`) oladi, 404 bo'lsa statik faylga tushadi
 
 ### 2026-11-20 — examiner biometrik tasdiqlash (WebAuthn)
 

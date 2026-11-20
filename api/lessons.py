@@ -33,34 +33,37 @@ def _group_json(group):
 
 
 def _visible_playlists(user):
+    """Onlayn darslar barcha guruhlar va guruhsizlarga ochiq."""
     queryset = (
         LessonPlaylist.objects.select_related('group')
         .annotate(video_count=Count('videos', filter=Q(videos__is_published=True)))
     )
     if _is_teacher(user):
         return queryset
-    group_ids = {user.group_id} if user.group_id else set()
-    return queryset.filter(
-        Q(group__isnull=True) | Q(group_id__in=group_ids), is_published=True
-    )
+    return queryset.filter(is_published=True)
 
 
 def _visible_resources(user):
+    """Materiallar guruh TURIGA mos: IELTS -> mock, Round Up -> PDF.
+
+    Guruhsiz foydalanuvchi ikkalasini ham ko'radi. Ustoz hammasini ko'radi.
+    """
     queryset = GroupResource.objects.select_related('group')
     if _is_teacher(user):
         return queryset
-    group_ids = {user.group_id} if user.group_id else set()
-    return queryset.filter(
-        Q(group_id__in=group_ids), is_published=True
-    )
+    if user.group_id and user.group:
+        group_type = user.group.group_type
+        return queryset.filter(
+            Q(group__group_type=group_type) | Q(group__isnull=True),
+            is_published=True,
+        )
+    return queryset.filter(is_published=True)
 
 
 def _can_view_playlist(user, playlist):
     if _is_teacher(user):
         return True
-    if not playlist.is_published:
-        return False
-    return playlist.group_id is None or playlist.group_id == user.group_id
+    return playlist.is_published
 
 
 def _video_queryset():
@@ -394,31 +397,38 @@ def resources(request):
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def cambridge_mocks_list(request):
-    items = {}
-    for mock in CambridgeMock.objects.filter(is_published=True).values(
-        'series_id', 'skill', 'title'
-    ).order_by('series_id', 'skill'):
-        entry = items.setdefault(
-            mock['series_id'],
-            {'series': mock['series_id'], 'skills': [], 'titles': {}},
-        )
-        entry['skills'].append(mock['skill'])
-        entry['titles'][mock['skill']] = mock['title']
-    ordered = sorted(items.values(), key=lambda item: item['series'])
-    return Response({'count': len(ordered), 'items': ordered})
+    """Ustoz yuklagan Cambridge mocklari — saytning Cambridge bo'limi uchun."""
+    rows = (
+        CambridgeMock.objects.filter(is_published=True)
+        .order_by('series_id', 'test_num', 'skill')
+    )
+    items = [
+        {
+            'id': mock.id,
+            'series': mock.series_id,
+            'test_num': mock.test_num,
+            'skill': mock.skill,
+            'title': mock.title,
+        }
+        for mock in rows
+    ]
+    return Response({'count': len(items), 'items': items})
 
 
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def cambridge_mock_detail(request, series, skill):
     skill = 'reading' if str(skill).startswith('read') else str(skill)
-    mock = (
-        CambridgeMock.objects.filter(
-            series_id=series, skill=skill, is_published=True
-        )
-        .order_by('-created_at')
-        .first()
+    queryset = CambridgeMock.objects.filter(
+        series_id=series, skill=skill, is_published=True
     )
+    test = request.query_params.get('test')
+    if test:
+        try:
+            queryset = queryset.filter(test_num=int(test))
+        except (TypeError, ValueError):
+            pass
+    mock = queryset.order_by('-updated_at').first()
     if not mock:
         return Response(
             {'detail': 'Mock topilmadi.'}, status=status.HTTP_404_NOT_FOUND

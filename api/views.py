@@ -752,9 +752,17 @@ def our_mock_detail(request, series, skill):
     skill = 'reading' if str(skill).lower().startswith('read') else 'listening'
     source = (request.query_params.get('source') or 'our').strip()
     model = CambridgeMock if source == 'cambridge' else MockTest
-    mock = model.objects.filter(
+    queryset = model.objects.filter(
         series_id=series, skill=skill, is_published=True
-    ).first()
+    )
+    if source == 'cambridge':
+        test = request.query_params.get('test')
+        if test:
+            try:
+                queryset = queryset.filter(test_num=int(test))
+            except (TypeError, ValueError):
+                pass
+    mock = queryset.order_by('-updated_at').first()
     if not mock:
         return Response(
             {'detail': "Test ma'lumotlari topilmadi."},

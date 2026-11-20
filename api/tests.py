@@ -1857,21 +1857,21 @@ class LessonsApiTests(APITestCase):
         self.assertEqual(video.status_code, 200, video.data)
         self.video_id = video.data['id']
 
-    def test_students_see_only_their_group_playlists(self):
+    def test_playlists_are_open_to_all_groups(self):
         mine = self.student_client.get(reverse('lessons_overview'))
         self.assertEqual(mine.status_code, 200)
         self.assertEqual(len(mine.data['playlists']), 1)
 
         other = self.outsider_client.get(reverse('lessons_overview'))
-        self.assertEqual(other.data['playlists'], [])
+        self.assertEqual(len(other.data['playlists']), 1)
 
         teacher = self.teacher_client.get(reverse('lessons_overview'))
         self.assertEqual(len(teacher.data['playlists']), 1)
 
-    def test_playlist_detail_blocks_other_group(self):
+    def test_playlist_detail_is_open_to_all_groups(self):
         url = reverse('lesson_playlist_detail', args=[self.playlist_id])
         self.assertEqual(self.student_client.get(url).status_code, 200)
-        self.assertEqual(self.outsider_client.get(url).status_code, 403)
+        self.assertEqual(self.outsider_client.get(url).status_code, 200)
 
     def test_like_toggle(self):
         url = reverse('lesson_video_like', args=[self.video_id])
@@ -1895,7 +1895,8 @@ class LessonsApiTests(APITestCase):
         listed = self.student_client.get(url)
         self.assertEqual(listed.data['count'], 1)
         self.assertEqual(listed.data['comments'][0]['text'], "Zo'r dars!")
-        self.assertEqual(self.outsider_client.get(url).status_code, 403)
+        # Darslar barcha guruhlarga ochiq
+        self.assertEqual(self.outsider_client.get(url).status_code, 200)
 
         hide = self.teacher_client.post(
             reverse('lesson_comment_hide', args=[comment_id]), {}, format='json'
@@ -1952,6 +1953,41 @@ class LessonsApiTests(APITestCase):
 
         other = self.outsider_client.get(reverse('lesson_resources'))
         self.assertEqual(other.data['resources'], [])
+
+    def test_resources_follow_group_type(self):
+        """IELTS -> mock, Round Up -> PDF, guruhsiz -> ikkisi ham."""
+        self.teacher_client.post(reverse('admin_resources'), {
+            'action': 'save',
+            'group': self.group.id,
+            'kind': 'mock',
+            'title': 'IELTS mock',
+            'url': 'https://example.com/m',
+        }, format='json')
+        self.teacher_client.post(reverse('admin_resources'), {
+            'action': 'save',
+            'group': self.other_group.id,
+            'kind': 'pdf',
+            'title': 'Round Up PDF',
+            'url': 'https://example.com/p.pdf',
+        }, format='json')
+
+        ielts = self.student_client.get(reverse('lesson_resources'))
+        titles = {item['title'] for item in ielts.data['resources']}
+        self.assertIn('IELTS mock', titles)
+        self.assertNotIn('Round Up PDF', titles)
+
+        roundup = self.outsider_client.get(reverse('lesson_resources'))
+        titles = {item['title'] for item in roundup.data['resources']}
+        self.assertIn('Round Up PDF', titles)
+        self.assertNotIn('IELTS mock', titles)
+
+        groupless = create_test_user(
+            'lessons_groupless@test.com', role=User.ROLE_STUDENT
+        )
+        client = authed_client(Token.objects.create(user=groupless))
+        both = client.get(reverse('lesson_resources'))
+        titles = {item['title'] for item in both.data['resources']}
+        self.assertEqual(titles, {'IELTS mock', 'Round Up PDF'})
 
     def test_cambridge_mock_public_endpoints(self):
         mock = CambridgeMock.objects.create(
