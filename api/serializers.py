@@ -74,6 +74,12 @@ class UserSerializer(serializers.ModelSerializer):
     )
 
     def get_has_biometric(self, obj):
+        # Faqat so'rov yuborgan foydalanuvchi uchun so'raladi — natijalar
+        # ro'yxatidagi boshqa o'quvchilar uchun ortiqcha so'rov ketmasin.
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user is not None and getattr(user, 'pk', None) and user.pk != obj.pk:
+            return False
         return obj.webauthn_credentials.exists()
 
     class Meta:
