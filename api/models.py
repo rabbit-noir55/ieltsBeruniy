@@ -73,6 +73,9 @@ class User(AbstractUser):
     pin_hash = models.CharField(max_length=128, blank=True, default='')
     telegram_id = models.BigIntegerField(null=True, blank=True, unique=True, db_index=True)
     telegram_username = models.CharField(max_length=64, blank=True, default='')
+    # Telegram'dan kelgan hisoblarda ism-familiya Telegram profilidan olinadi,
+    # lekin u ishonchli emas — foydalanuvchi saytda bir marta tasdiqlashi shart.
+    name_confirmed = models.BooleanField(default=True)
     # Saytda kiritilgan telefon — bot /start bosganda shu raqam orqali topiladi.
     telegram_phone = models.CharField(
         max_length=20, blank=True, default='', db_index=True
@@ -108,6 +111,11 @@ class User(AbstractUser):
     def full_name(self):
         name = f'{self.first_name} {self.last_name}'.strip()
         return name or self.username
+
+    @property
+    def needs_name(self):
+        """Telegram hisobi uchun to'liq ism-familiya hali tasdiqlanmagan."""
+        return not self.name_confirmed
 
     def set_pin(self, raw_pin):
         from django.contrib.auth.hashers import make_password

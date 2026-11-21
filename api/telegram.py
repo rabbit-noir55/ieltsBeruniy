@@ -411,7 +411,7 @@ def _handle_group_message(message, chat, chat_id):
 
 
 def _handle_register_command(chat, member, from_user):
-    """Guruhda /register: a'zoni yozadi; hisob yaratmaydi, saytga yo'naltiradi."""
+    """Guruhda /register: a'zoni yozadi va saytga yo'naltiradi."""
     user = member.site_user or link_membership(member)
     site_url = _site_login_url()
     button = (
@@ -430,6 +430,17 @@ def _handle_register_command(chat, member, from_user):
 
     if chat.group_id and chat.auto_sync:
         _sync_user_groups_safe(user, 'register')
+
+    if user.needs_name:
+        send_message(
+            chat.chat_id,
+            f"✅ {member.display_name}, ro'yxatga olindingiz.\n\n"
+            "Saytga kirib ism va familiyangizni to'liq yozing — bu majburiy.",
+            reply_markup=button,
+        )
+        return
+
+    if chat.group_id and chat.auto_sync:
         group_name = chat.group.name if chat.group_id else ''
         send_message(
             chat.chat_id,

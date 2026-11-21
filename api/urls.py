@@ -32,6 +32,7 @@ urlpatterns = [
     path('auth/me/', views.me, name='me'),
     path('auth/device/status/', views.device_status, name='device_status'),
     path('auth/device/release/', views.device_release, name='device_release'),
+    path('auth/complete-name/', views.complete_name, name='complete_name'),
     path('auth/change-password/', views.change_password, name='change_password'),
     path('auth/set-pin/', views.set_pin, name='set_pin'),
     path(

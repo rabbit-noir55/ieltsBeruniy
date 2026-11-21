@@ -2262,14 +2262,21 @@ class TelegramGroupWebhookTests(APITestCase):
         self.assertTrue(mock_send.called)
 
     @patch('api.telegram.send_message')
-    def test_register_unregistered_member_creates_no_user(self, mock_send):
+    def test_register_creates_missing_site_user(self, mock_send):
         self._linked_chat()
         self._post(self._message('/register', user_id=777))
-        self.assertFalse(User.objects.filter(telegram_id=777).exists())
+        user = User.objects.get(telegram_id=777)
+        self.assertEqual(user.email, 'tg777@telegram.local')
+        self.assertTrue(user.needs_name)
+        self.assertEqual(user.group_id, self.group.id)
         member = TelegramChatMember.objects.get(telegram_id=777)
-        self.assertIsNone(member.site_user_id)
+        self.assertEqual(member.site_user_id, user.id)
         self.assertTrue(mock_send.called)
         self.assertIn('site.test', str(mock_send.call_args.kwargs.get('reply_markup')))
+
+    def test_group_message_creates_user_only_for_linked_chat(self):
+        self._post(self._message('salom', user_id=778))
+        self.assertFalse(User.objects.filter(telegram_id=778).exists())
 
     def test_chat_member_join_assigns_user(self):
         self._linked_chat()
@@ -2381,6 +2388,58 @@ class TelegramGroupSyncTests(APITestCase):
         login_or_create_user({'id': 604, 'first_name': 'Ali'})
         user.refresh_from_db()
         self.assertIsNone(user.group_id)
+
+    def test_sync_creates_and_assigns_missing_member(self):
+        from .telegram_groups import sync_chat
+
+        self._member(605)
+        stats = sync_chat(self.chat)
+        user = User.objects.get(telegram_id=605)
+        self.assertEqual(stats['created'], 1)
+        self.assertEqual(user.group_id, self.group.id)
+        self.assertTrue(user.needs_name)
+        self.assertEqual(user.role, User.ROLE_STUDENT)
+
+    def test_sync_links_existing_username_without_duplicate(self):
+        from .telegram_groups import sync_chat
+
+        existing = create_test_user(
+            'tg_existing@test.com', role=User.ROLE_STUDENT,
+            telegram_username='mirzo',
+        )
+        TelegramChatMember.objects.create(
+            chat=self.chat, telegram_id=606, username='mirzo',
+            status='member', is_member=True,
+        )
+        stats = sync_chat(self.chat)
+        existing.refresh_from_db()
+        self.assertEqual(stats['created'], 0)
+        self.assertEqual(existing.telegram_id, 606)
+        self.assertEqual(existing.group_id, self.group.id)
+        self.assertEqual(
+            User.objects.filter(telegram_id=606).count(), 1
+        )
+
+    def test_sync_skips_group_administrators(self):
+        from .telegram_groups import sync_chat
+
+        TelegramChatMember.objects.create(
+            chat=self.chat, telegram_id=607, username='admin',
+            status='administrator', is_member=True,
+        )
+        stats = sync_chat(self.chat)
+        self.assertEqual(stats['created'], 0)
+        self.assertFalse(User.objects.filter(telegram_id=607).exists())
+
+    def test_auto_sync_off_creates_no_user(self):
+        from .telegram_groups import sync_chat
+
+        self.chat.auto_sync = False
+        self.chat.save(update_fields=['auto_sync'])
+        self._member(608)
+        stats = sync_chat(self.chat)
+        self.assertEqual(stats['created'], 0)
+        self.assertFalse(User.objects.filter(telegram_id=608).exists())
 
 
 @override_settings(**TG_GROUP_SETTINGS)
@@ -2611,3 +2670,57 @@ class DeviceAccountTests(APITestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.data['code'], 'device_linked')
+
+
+class NameCompletionTests(APITestCase):
+    """Telegram hisoblarida ism-familiyani majburiy tasdiqlash."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = create_test_user(
+            'tg_name@test.com', role=User.ROLE_STUDENT, telegram_id=910,
+            name_confirmed=False,
+        )
+        self.client = authed_client(Token.objects.create(user=self.user))
+
+    def test_serializer_reports_needs_name(self):
+        response = self.client.get(reverse('me'))
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['needs_name'])
+
+    def test_complete_name_sets_flag(self):
+        response = self.client.post(
+            reverse('complete_name'),
+            {'first_name': 'Aziz', 'last_name': 'Karimov'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data['needs_name'])
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, 'Aziz')
+        self.assertTrue(self.user.name_confirmed)
+
+    def test_complete_name_requires_both_names(self):
+        response = self.client.post(
+            reverse('complete_name'),
+            {'first_name': 'A', 'last_name': ''},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('first_name', response.data)
+        self.assertIn('last_name', response.data)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.name_confirmed)
+
+    def test_complete_name_rejects_digits(self):
+        response = self.client.post(
+            reverse('complete_name'),
+            {'first_name': 'Aziz2', 'last_name': 'Karimov'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_new_telegram_login_needs_name(self):
+        user, _token = login_or_create_user({'id': 911, 'first_name': 'TG'})
+        self.assertTrue(user.needs_name)
+        self.assertFalse(user.name_confirmed)

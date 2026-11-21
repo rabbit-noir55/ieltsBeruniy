@@ -37,6 +37,7 @@ from .telegram_groups import (
     TelegramApiError,
     chat_counts,
     chat_summary,
+    is_placeholder_email,
     refresh_chat,
     sync_chat,
     tg_api,
@@ -262,6 +263,8 @@ def groups(request):
                     if data.get('telegram_auto_sync') is not None:
                         chat.auto_sync = bool(data.get('telegram_auto_sync'))
                     chat.save()
+                    # Guruh bog'langanda mavjud a'zolarni darhol import qilamiz.
+                    sync_chat(chat)
         return Response({'ok': True, 'id': group.id})
 
     qs = (
@@ -1624,6 +1627,8 @@ def _chat_member_payload(member):
             'group_id': user.group_id,
             'group_name': user.group.name if user.group_id else '',
             'is_blocked': user.is_blocked,
+            'needs_name': user.needs_name,
+            'is_placeholder': is_placeholder_email(user.email),
         }
     return {
         'id': member.id,
@@ -1731,7 +1736,12 @@ def telegram_chat_detail(request, chat_pk):
             if request.data.get('auto_sync') is not None:
                 chat.auto_sync = bool(request.data.get('auto_sync'))
             chat.save()
-            return Response({'ok': True, 'chat': chat_summary(chat)})
+            stats = sync_chat(chat)
+            return Response({
+                'ok': True,
+                'stats': stats,
+                'chat': chat_summary(chat),
+            })
 
         if action == 'unlink':
             chat.group = None

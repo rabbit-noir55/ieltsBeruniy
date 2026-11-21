@@ -63,6 +63,7 @@ class UserGroupBriefSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     full_name = serializers.CharField(read_only=True)
     has_pin = serializers.BooleanField(read_only=True)
+    needs_name = serializers.BooleanField(read_only=True)
     has_biometric = serializers.SerializerMethodField()
     group_detail = UserGroupBriefSerializer(source='group', read_only=True)
     group_id = serializers.PrimaryKeyRelatedField(
@@ -87,9 +88,12 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'email', 'first_name', 'last_name', 'full_name',
             'role', 'group', 'group_id', 'group_detail', 'is_blocked',
-            'has_pin', 'has_biometric', 'is_examiner',
+            'has_pin', 'has_biometric', 'is_examiner', 'needs_name',
+            'telegram_username',
         ]
-        read_only_fields = ['id', 'email', 'role', 'is_blocked']
+        read_only_fields = [
+            'id', 'email', 'role', 'is_blocked', 'telegram_username',
+        ]
 
 
 class TestResultSerializer(serializers.ModelSerializer):

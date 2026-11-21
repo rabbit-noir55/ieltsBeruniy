@@ -251,6 +251,35 @@ def device_release(request):
     return Response({'ok': True})
 
 
+def _clean_person_name(value):
+    return ' '.join(str(value or '').split())
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def complete_name(request):
+    """Telegram hisobida ism-familiyani majburiy tasdiqlash."""
+    first_name = _clean_person_name(request.data.get('first_name'))
+    last_name = _clean_person_name(request.data.get('last_name'))
+    errors = {}
+    for field, value in (('first_name', first_name), ('last_name', last_name)):
+        if len(value) < 2:
+            errors[field] = 'Kamida 2 ta harf kiriting.'
+        elif len(value) > 150:
+            errors[field] = 'Juda uzun.'
+        elif any(char.isdigit() for char in value):
+            errors[field] = "Raqam bo'lmasligi kerak."
+    if errors:
+        return Response(errors, status=status.HTTP_400_BAD_REQUEST)
+
+    user = request.user
+    user.first_name = first_name
+    user.last_name = last_name
+    user.name_confirmed = True
+    user.save(update_fields=['first_name', 'last_name', 'name_confirmed'])
+    return Response(UserSerializer(user).data)
+
+
 @api_view(['GET', 'PATCH'])
 @permission_classes([permissions.IsAuthenticated])
 def me(request):

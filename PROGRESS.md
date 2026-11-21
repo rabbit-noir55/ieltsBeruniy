@@ -24,10 +24,23 @@
 - [x] `api/devices.py`: `device_id` + fingerprint, cross-context linking, 409
       `device_linked`, release; register/login/google/webapp/device-poll integratsiyasi
 - [x] Testlar: 153 OK (21 Telegram guruh + 8 qurilma testi qo'shildi)
-- [ ] `0040`/`0041` Neon bazaga **hali qo'llanmagan** — ruxsat talab qilindi, klassifikator
-      rad etdi; lokal server eski kod bilan ishlayapti, deploy oldidan `migrate` shart
+- [x] `0040`/`0041` Neon bazasiga qo'llandi (2026-11-21, ruxsat bilan); backend
+      yangi kod bilan qayta ishga tushirildi
 - Playwright (backend mock): AdminTelegram desktop + mobil, a'zolar modali,
   AdminGroups TG select/badge — overflow yo'q
+
+### 2026-11-21 — TG a'zolarini avtomatik hisobga olish + ism majburiyligi
+
+- [x] `ensure_site_user`: linked + auto_sync guruhda faol a'zo uchun hisob
+      (`telegram_id` → `telegram_username` → yangi `tg<id>@telegram.local`),
+      dublikat yaratmaydi; guruh adminlari (creator/administrator) chiqarib tashlanadi
+- [x] `sync_chat` `stats.created`; chat `link` va `/admin/groups/` `save` darhol sync qiladi
+- [x] `User.name_confirmed` + `needs_name`; `0042` data migration barcha TG hisoblarni belgilaydi
+- [x] `POST /auth/complete-name/` (kamida 2 harf, raqamsiz) va serializer maydoni
+- [x] `/register` endi yaratilgan hisobga ham sayt havolasini qaytaradi
+- [x] CORS: `x-device-id`, `x-device-fingerprint`, `x-device-platform` ruxsat etildi
+- [x] Testlar: 163 OK (yangi: avtomatik yaratish/link qilish/skip + `NameCompletionTests`)
+- [x] `0042` Neon bazasiga qo'llandi, backend qayta ishga tushirildi; CORS preflight tekshirildi
 
 ### 2026-11-20 — onlayn darslar va guruh kontenti
 

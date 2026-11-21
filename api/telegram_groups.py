@@ -10,6 +10,7 @@ import time
 
 import requests as http_requests
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.utils import timezone
 
@@ -129,6 +130,13 @@ def upsert_member(chat, tg_user, status='member', source='', event_at=None,
         member.registered_at = now
     member.save()
     link_membership(member)
+    try:
+        user, created = ensure_site_user(member, chat)
+        if created and user:
+            # Yangi hisob darhol (agar linked guruh bo'lsa) biriktiriladi.
+            sync_user_groups(user, reason='tg_member_created')
+    except Exception:
+        logger.exception('tg-sync: a\'zo hisobini yaratishda xato')
     return member
 
 
@@ -171,6 +179,81 @@ def find_site_user(telegram_id):
     if not telegram_id:
         return None
     return User.objects.filter(telegram_id=telegram_id).first()
+
+
+PLACEHOLDER_EMAIL_DOMAIN = 'telegram.local'
+
+
+def placeholder_email(telegram_id):
+    return f'tg{int(telegram_id)}@{PLACEHOLDER_EMAIL_DOMAIN}'
+
+
+def is_placeholder_email(email):
+    return (email or '').lower().endswith(f'@{PLACEHOLDER_EMAIL_DOMAIN}')
+
+
+def ensure_site_user(member, chat=None):
+    """A'zo uchun sayt hisobini topadi yoki yaratadi.
+
+    Qaytaradi: `(user, created)`. Hisob faqat faol a'zo, bog'langan va
+    auto_sync yoqilgan guruh uchun yaratiladi. Guruh adminlari
+    (`creator`/`administrator`) uchun yaratilmaydi — ular odatda ustozlar
+    va saytga o'zi kiradi.
+    """
+    chat = chat or (member.chat if member else None)
+    if not member:
+        return None, False
+    if member.site_user_id:
+        return member.site_user, False
+    if not member.is_active_member or member.telegram_id <= 0:
+        return None, False
+    if member.status in ('creator', 'administrator'):
+        return None, False
+    if not chat or not chat.is_active or not chat.auto_sync or not chat.group_id:
+        return None, False
+
+    user = User.objects.filter(telegram_id=member.telegram_id).first()
+    if user is None and member.username:
+        # Saytda username kiritilgan (lekin Telegram hali bog'lanmagan) hisob.
+        user = User.objects.filter(
+            telegram_username__iexact=member.username,
+            telegram_id__isnull=True,
+        ).first()
+        if user:
+            user.telegram_id = member.telegram_id
+            user.telegram_username = member.username[:64]
+            user.linked_at = timezone.now()
+            user.save(update_fields=[
+                'telegram_id', 'telegram_username', 'linked_at',
+            ])
+
+    created = False
+    if user is None:
+        user = User(
+            email=placeholder_email(member.telegram_id),
+            first_name=(member.first_name or '')[:150],
+            last_name=(member.last_name or '')[:150],
+            role=User.ROLE_STUDENT,
+            telegram_id=member.telegram_id,
+            telegram_username=(member.username or '')[:64],
+            linked_at=timezone.now(),
+            name_confirmed=False,
+        )
+        user.set_unusable_password()
+        try:
+            with transaction.atomic():
+                user.save()
+            created = True
+        except IntegrityError:
+            # Parallel webhook ikkita hisob yaratmasin — mavjudini olamiz.
+            user = User.objects.filter(telegram_id=member.telegram_id).first()
+            if user is None:
+                raise
+
+    if user:
+        member.site_user = user
+        member.save(update_fields=['site_user'])
+    return user, created
 
 
 # ── Guruh biriktirish ───────────────────────────────────────────────────────
@@ -248,13 +331,23 @@ def recompute_after_leave(member, reason='leave'):
 
 def sync_chat(chat):
     """DB'dagi ma'lum a'zolarni qayta hisoblaydi (Telegram'ga so'rov yubormaydi)."""
-    stats = {'assigned': 0, 'moved': 0, 'unassigned': 0, 'skipped': 0, 'total': 0}
+    stats = {
+        'assigned': 0, 'moved': 0, 'unassigned': 0, 'created': 0,
+        'skipped': 0, 'total': 0,
+    }
     if not chat or not chat.group_id:
         return stats
 
     members = list(chat.members.select_related('site_user', 'chat__group'))
     stats['total'] = len(members)
     for member in members:
+        if member.is_active_member and not member.site_user_id:
+            try:
+                _user, created = ensure_site_user(member, chat)
+                if created:
+                    stats['created'] += 1
+            except Exception:
+                logger.exception('tg-sync: a\'zo hisobini yaratishda xato')
         user = member.site_user or link_membership(member)
         if not user or user.role != User.ROLE_STUDENT or user.is_blocked:
             stats['skipped'] += 1

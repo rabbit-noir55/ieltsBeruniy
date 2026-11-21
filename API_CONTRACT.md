@@ -258,6 +258,32 @@ Guruhda `/register` a'zolikni yozadi va sayt havolasini qaytaradi. Qo'shilish �
 biriktirish; chiqish → guruh mos bo'lsa `group=null` (boshqa linked chat bo'lsa
 o'shanga ko'chirish). `sync` faqat DB'dan ishlaydi; `refresh` — Bot API'dan.
 
+**Avtomatik hisob:** bog'langan (`group` bor) va `auto_sync` yoqilgan guruhda
+faol a'zo uchun sayt hisobi topiladi: avval `telegram_id`, keyin
+`telegram_username` bo'yicha. Topilmasa — `tg<id>@telegram.local` email bilan
+`student` hisobi yaratiladi (`name_confirmed=False`, parol o'rnatilmaydi).
+Guruh adminlari (`creator`/`administrator`) uchun hisob yaratilmaydi. `sync`
+javobida `stats.created` — yangi hisoblar soni; guruhni bog'lash (`link` va
+`/admin/groups/` `save`) darhol `sync` qiladi. Bir qurilma qoidasi buzilmaydi:
+yaratish qurilmaga bog'lanmaydi, keyingi kirishda 409 tekshiruvi ishlaydi.
+
+## Ism-familiyani majburiy tasdiqlash
+
+Telegram hisoblarida `User.name_confirmed=False` (migratsiya `0042` barcha
+mavjud `telegram_id`li hisoblarni ham belgilaydi). `UserSerializer`da
+`needs_name` maydoni bor; `true` bo'lsa frontend `/complete-profile`ga
+yo'naltiradi va boshqa sahifalarga kiritmaydi.
+
+| Endpoint | Method | Javob |
+|---|---|---|
+| `/auth/complete-name/` | POST | `{first_name, last_name}` → yangilangan `user` (`needs_name: false`) |
+
+Ism va familiya kamida 2 harf, raqamsiz; ikkalasi ham majburiy. `needs_name`
+bo'lgan a'zoga guruhda `/register` bosilganda bot sayt havolasini qayta yuboradi.
+
+CORS headerlari: `X-Device-Id`, `X-Device-Fingerprint`, `X-Device-Platform`
+ruxsat etilgan (`CORS_ALLOW_HEADERS`).
+
 ## Bir qurilma — bir hisob
 
 Auth so'rovlariga ixtiyoriy headerlar: `X-Device-Id`, `X-Device-Fingerprint`,
@@ -273,4 +299,4 @@ Auth so'rovlariga ixtiyoriy headerlar: `X-Device-Id`, `X-Device-Fingerprint`,
 boshqa hisobga bog'langan qurilmada **409**:
 `{detail, code: "device_linked", account: {name, email_masked}}` — token
 berilmaydi, yangi hisob yaratilmaydi. Chiqish (logout) qurilma bog'lanishini
-saqlaydi. Ustozlar uchun ham bir xil qoida. Migratsiyalar: `0040`, `0041`.
+saqlaydi. Ustozlar uchun ham bir xil qoida. Migratsiyalar: `0040`, `0041`, `0042`.

@@ -99,6 +99,7 @@ def create_user_from_telegram(tg_user, phone=''):
         telegram_username=(tg_user.get('username') or '')[:64],
         telegram_phone=phone or '',
         linked_at=timezone.now(),
+        name_confirmed=False,
     )
     user.set_unusable_password()
     user.save()
@@ -139,6 +140,7 @@ def login_or_create_user(tg_user):
             telegram_id=tg_id,
             telegram_username=(tg_user.get('username') or '')[:64],
             linked_at=timezone.now(),
+            name_confirmed=False,
         )
         user.set_unusable_password()
         user.save()

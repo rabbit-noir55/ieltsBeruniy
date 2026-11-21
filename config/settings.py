@@ -84,6 +84,14 @@ else:
 # credentials'ni yoqmaymiz.
 CORS_ALLOW_CREDENTIALS = False
 
+# Qurilma identifikatsiyasi uchun maxsus headerlar (bir qurilma — bir hisob).
+from corsheaders.defaults import default_headers as _cors_default_headers
+CORS_ALLOW_HEADERS = list(_cors_default_headers) + [
+    'x-device-id',
+    'x-device-fingerprint',
+    'x-device-platform',
+]
+
 # ── HTTPS / brauzer xavfsizligi (faqat prod'da) ───────────────────────────
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
