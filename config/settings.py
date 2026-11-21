@@ -278,6 +278,8 @@ TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '')
 TELEGRAM_BOT_USERNAME = os.environ.get('TELEGRAM_BOT_USERNAME', 'ielts_beruniy_bot')
 TELEGRAM_WEBHOOK_SECRET = os.environ.get('TELEGRAM_WEBHOOK_SECRET', '')
 TELEGRAM_WEBAPP_URL = os.environ.get('TELEGRAM_WEBAPP_URL', '')
+# Saytning ochiq manzili — bot guruhda /register javobida havola uchun.
+SITE_URL = os.environ.get('SITE_URL', 'https://ieltsberuniy.netlify.app')
 
 # Davomat (attendance) sozlamalari
 CENTER_LAT = float(os.environ.get('CENTER_LAT', '41.3111'))

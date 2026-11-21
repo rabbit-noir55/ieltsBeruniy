@@ -24,10 +24,24 @@ from .models import (
     GameResult,
     MockTest,
     TaskCheck,
+    TelegramChat,
+    TelegramChatMember,
     Tool,
     User,
     UserGroup,
     Week,
+)
+from .telegram_groups import (
+    ACTIVE_STATUSES,
+    ALLOWED_UPDATES,
+    TelegramApiError,
+    chat_counts,
+    chat_summary,
+    refresh_chat,
+    sync_chat,
+    tg_api,
+    upsert_chat,
+    upsert_member,
 )
 from .tool_ai import validate_tool_html
 
@@ -232,9 +246,29 @@ def groups(request):
                 {'detail': 'Bunday nom yoki slug allaqachon bor.'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # Telegram guruhini bog'lash / uzish (modalda tanlanadi)
+        if 'telegram_chat' in data:
+            TelegramChat.objects.filter(group=group).update(
+                group=None, linked_at=None
+            )
+            raw_chat = data.get('telegram_chat')
+            if raw_chat:
+                chat = TelegramChat.objects.filter(pk=raw_chat).first()
+                if chat:
+                    chat.group = group
+                    chat.linked_at = timezone.now()
+                    chat.linked_by = request.user
+                    if data.get('telegram_auto_sync') is not None:
+                        chat.auto_sync = bool(data.get('telegram_auto_sync'))
+                    chat.save()
         return Response({'ok': True, 'id': group.id})
 
-    qs = UserGroup.objects.annotate(user_count=Count('users')).order_by('name')
+    qs = (
+        UserGroup.objects.annotate(user_count=Count('users'))
+        .prefetch_related('telegram_chats')
+        .order_by('name')
+    )
     return Response({
         'groups': [
             {
@@ -246,6 +280,17 @@ def groups(request):
                 'schedule_time': g.schedule_time.strftime('%H:%M') if g.schedule_time else '',
                 'description': g.description,
                 'users': g.user_count,
+                'telegram_chats': [
+                    {
+                        'id': chat.id,
+                        'chat_id': chat.chat_id,
+                        'title': chat.title,
+                        'auto_sync': chat.auto_sync,
+                        'is_active': chat.is_active,
+                        'member_count': chat.member_count,
+                    }
+                    for chat in g.telegram_chats.all()
+                ],
             }
             for g in qs
         ]
@@ -1483,7 +1528,7 @@ def telegram_control(request):
             webhook_url = f'{base}/api/telegram/webhook/{secret}/'
             resp = http_requests.post(
                 f'{api}/setWebhook',
-                json={'url': webhook_url, 'allowed_updates': ['message']},
+                json={'url': webhook_url, 'allowed_updates': ALLOWED_UPDATES},
                 timeout=15,
             )
             payload = resp.json() if resp.content else {}
@@ -1492,6 +1537,7 @@ def telegram_control(request):
                 'ok': bool(payload.get('ok')),
                 'description': payload.get('description', ''),
                 'webhook_url_hint': f'{base}/api/telegram/webhook/***/',
+                'allowed_updates': ALLOWED_UPDATES,
             })
 
         if action == 'set_commands':
@@ -1500,6 +1546,19 @@ def telegram_control(request):
                 json={'commands': [
                     {'command': 'start', 'description': 'IELTS Beruniy saytini ochish'},
                 ]},
+                timeout=15,
+            )
+            http_requests.post(
+                f'{api}/setMyCommands',
+                json={
+                    'commands': [
+                        {
+                            'command': 'register',
+                            'description': "Sayt hisobini guruhga bog'lash",
+                        },
+                    ],
+                    'scope': {'type': 'all_group_chats'},
+                },
                 timeout=15,
             )
             payload = resp.json() if resp.content else {}
@@ -1527,6 +1586,8 @@ def telegram_control(request):
     result = payload.get('result') or {}
     url = result.get('url') or ''
     expected_suffix = f'/api/telegram/webhook/{secret}/' if secret else ''
+    actual_updates = result.get('allowed_updates') or []
+    allowed_ok = (not actual_updates) or set(ALLOWED_UPDATES).issubset(set(actual_updates))
     return Response({
         **base_info,
         'ok': bool(payload.get('ok')),
@@ -1536,6 +1597,251 @@ def telegram_control(request):
         'last_error_message': result.get('last_error_message', ''),
         'last_error_date': result.get('last_error_date'),
         'ip_address': result.get('ip_address', ''),
+        'allowed_updates_required': ALLOWED_UPDATES,
+        'allowed_updates_actual': actual_updates,
+        'allowed_updates_ok': allowed_ok,
+        'needs_webhook_reapply': bool(url) and not allowed_ok,
+        'chats_count': TelegramChat.objects.filter(is_active=True).count(),
+    })
+
+
+# ── Telegram guruhlari va a'zolari ───────────────────────────────────────────
+
+
+def _local_iso(value):
+    return timezone.localtime(value).isoformat() if value else None
+
+
+def _chat_member_payload(member):
+    user = member.site_user
+    site_user = None
+    if user:
+        site_user = {
+            'id': user.id,
+            'name': user.full_name or user.username,
+            'email': user.email,
+            'role': user.role,
+            'group_id': user.group_id,
+            'group_name': user.group.name if user.group_id else '',
+            'is_blocked': user.is_blocked,
+        }
+    return {
+        'id': member.id,
+        'telegram_id': member.telegram_id,
+        'username': member.username,
+        'full_name': member.display_name,
+        'status': member.status,
+        'is_active': member.is_active_member,
+        'source': member.source,
+        'site_user': site_user,
+        'site_status': member.site_status,
+        'joined_at': _local_iso(member.joined_at),
+        'last_seen_at': _local_iso(member.last_seen_at),
+        'left_at': _local_iso(member.left_at),
+        'registered_at': _local_iso(member.registered_at),
+    }
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([permissions.IsAuthenticated])
+@teacher_only
+def telegram_chats(request):
+    """Bot a'zo bo'lgan Telegram guruhlar ro'yxati va qo'shish."""
+    if request.method == 'POST':
+        action = (request.data.get('action') or 'add').strip()
+
+        if action == 'add':
+            raw = str(request.data.get('chat') or '').strip()
+            if not raw:
+                return Response(
+                    {'detail': 'Guruh username yoki chat_id kiriting.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            target = None
+            try:
+                target = int(raw)
+            except (TypeError, ValueError):
+                target = f'@{raw.lstrip("@")}'
+            try:
+                info = tg_api('getChat', {'chat_id': target})
+            except TelegramApiError as exc:
+                return Response(
+                    {'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY
+                )
+            if (info.get('type') or '') not in ('group', 'supergroup'):
+                return Response(
+                    {'detail': 'Bu guruh emas. Faqat group/supergroup qo\'shiladi.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            chat = upsert_chat(info)
+            if not chat:
+                return Response(
+                    {'detail': "Guruhni saqlab bo'lmadi."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            group_id = request.data.get('group_id')
+            if group_id:
+                group = UserGroup.objects.filter(pk=group_id).first()
+                if group:
+                    chat.group = group
+                    chat.linked_at = timezone.now()
+                    chat.linked_by = request.user
+                    chat.save(update_fields=['group', 'linked_at', 'linked_by'])
+            return Response({'ok': True, 'chat': chat_summary(chat)})
+
+        return Response(
+            {'detail': "Noto'g'ri amal."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    chats = (
+        TelegramChat.objects.select_related('group')
+        .order_by('-last_update_at', 'title')
+    )
+    return Response({
+        'chats': [chat_summary(chat) for chat in chats],
+        'groups': [
+            {'id': group.id, 'name': group.name, 'group_type': group.group_type}
+            for group in UserGroup.objects.order_by('name')
+        ],
+        'allowed_updates': ALLOWED_UPDATES,
+    })
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([permissions.IsAuthenticated])
+@teacher_only
+def telegram_chat_detail(request, chat_pk):
+    chat = get_object_or_404(TelegramChat, pk=chat_pk)
+
+    if request.method == 'POST':
+        action = (request.data.get('action') or '').strip()
+
+        if action == 'link':
+            group = UserGroup.objects.filter(
+                pk=request.data.get('group_id')
+            ).first()
+            if not group:
+                return Response(
+                    {'detail': 'Guruh tanlanmagan.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            chat.group = group
+            chat.linked_at = timezone.now()
+            chat.linked_by = request.user
+            if request.data.get('auto_sync') is not None:
+                chat.auto_sync = bool(request.data.get('auto_sync'))
+            chat.save()
+            return Response({'ok': True, 'chat': chat_summary(chat)})
+
+        if action == 'unlink':
+            chat.group = None
+            chat.linked_at = None
+            chat.save(update_fields=['group', 'linked_at'])
+            return Response({'ok': True, 'chat': chat_summary(chat)})
+
+        if action == 'auto_sync':
+            chat.auto_sync = bool(request.data.get('value', True))
+            chat.save(update_fields=['auto_sync'])
+            return Response({'ok': True, 'chat': chat_summary(chat)})
+
+        if action == 'sync':
+            stats = sync_chat(chat)
+            return Response({'ok': True, 'stats': stats, 'chat': chat_summary(chat)})
+
+        if action == 'refresh':
+            try:
+                info = refresh_chat(chat)
+            except TelegramApiError as exc:
+                return Response(
+                    {'detail': str(exc)}, status=status.HTTP_502_BAD_GATEWAY
+                )
+            return Response({'ok': True, 'refresh': info, 'chat': chat_summary(chat)})
+
+        if action == 'assign':
+            member = chat.members.select_related('site_user').filter(
+                pk=request.data.get('member')
+            ).first()
+            if not member or not member.site_user_id:
+                return Response(
+                    {'detail': "A'zo saytda ro'yxatdan o'tmagan."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not chat.group_id:
+                return Response(
+                    {'detail': 'Avval sayt guruhini bog\'lang.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user = member.site_user
+            user.group = chat.group
+            user.save(update_fields=['group'])
+            return Response({'ok': True, 'member': _chat_member_payload(member)})
+
+        if action == 'unassign':
+            member = chat.members.select_related('site_user').filter(
+                pk=request.data.get('member')
+            ).first()
+            if not member or not member.site_user_id:
+                return Response(
+                    {'detail': "A'zo saytda ro'yxatdan o'tmagan."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            user = member.site_user
+            if chat.group_id and user.group_id == chat.group_id:
+                user.group = None
+                user.save(update_fields=['group'])
+            return Response({'ok': True, 'member': _chat_member_payload(member)})
+
+        if action == 'delete':
+            chat.delete()
+            return Response({'ok': True})
+
+        return Response(
+            {'detail': "Noto'g'ri amal."}, status=status.HTTP_400_BAD_REQUEST
+        )
+
+    queryset = chat.members.select_related('site_user', 'site_user__group').order_by(
+        '-last_seen_at', '-id'
+    )
+    status_filter = (request.query_params.get('status') or 'active').strip()
+    if status_filter == 'active':
+        queryset = queryset.filter(status__in=ACTIVE_STATUSES)
+    elif status_filter == 'left':
+        queryset = queryset.filter(status__in=['left', 'kicked'])
+    site_filter = (request.query_params.get('site') or '').strip()
+    if site_filter == 'linked':
+        queryset = queryset.filter(site_user__isnull=False)
+    elif site_filter == 'missing':
+        queryset = queryset.filter(site_user__isnull=True)
+
+    query = (request.query_params.get('q') or '').strip()
+    if query:
+        condition = (
+            Q(username__icontains=query)
+            | Q(first_name__icontains=query)
+            | Q(last_name__icontains=query)
+        )
+        if query.isdigit():
+            condition |= Q(telegram_id=int(query))
+        queryset = queryset.filter(condition)
+
+    try:
+        limit = min(500, max(1, int(request.query_params.get('limit') or 100)))
+    except (TypeError, ValueError):
+        limit = 100
+    try:
+        offset = max(0, int(request.query_params.get('offset') or 0))
+    except (TypeError, ValueError):
+        offset = 0
+
+    total = queryset.count()
+    members = queryset[offset:offset + limit]
+    return Response({
+        'chat': chat_summary(chat),
+        'members': [_chat_member_payload(member) for member in members],
+        'counts': chat_counts(chat),
+        'total': total,
+        'limit': limit,
+        'offset': offset,
     })
 
 

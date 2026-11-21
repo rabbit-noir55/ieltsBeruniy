@@ -14,13 +14,15 @@ from django.urls import reverse
 from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient, APITestCase
 
+from .telegram import _link_user
+from .telegram_auth import login_or_create_user
 from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
-    Attendance, CambridgeBook, CambridgeMock, DayOff, ExaminerLink, Game,
-    GroupResource, LessonPlaylist, LessonVideo, ScanEvent, TaskCheck,
-    TestResult, Tool, User, UserGroup, VideoComment, VideoLike,
-    WebAuthnCredential, Week,
+    Attendance, CambridgeBook, CambridgeMock, DayOff, Device, ExaminerLink,
+    Game, GroupResource, LessonPlaylist, LessonVideo, ScanEvent, TaskCheck,
+    TelegramChat, TelegramChatMember, TestResult, Tool, User, UserGroup,
+    VideoComment, VideoLike, WebAuthnCredential, Week,
 )
 
 
@@ -1173,6 +1175,10 @@ class AdminTelegramControlTests(APITestCase):
             sent['url'],
             'http://testserver/api/telegram/webhook/s3cret/',
         )
+        self.assertEqual(
+            sent['allowed_updates'],
+            ['message', 'my_chat_member', 'chat_member', 'chat_join_request'],
+        )
 
     @override_settings(TELEGRAM_BOT_TOKEN='', TELEGRAM_WEBHOOK_SECRET='')
     def test_requires_bot_token(self):
@@ -2146,3 +2152,462 @@ class DeviceTargetingTests(APITestCase):
         response = client.get(reverse('admin_games'))
         self.assertEqual(response.status_code, 200)
         self.assertIn('device_type', response.data['games'][0])
+
+
+# ── Telegram guruh sinxronizatsiyasi ────────────────────────────────────────
+
+TG_GROUP_SETTINGS = dict(
+    TELEGRAM_WEBHOOK_SECRET='secret123',
+    TELEGRAM_BOT_TOKEN='123:abc',
+    TELEGRAM_BOT_USERNAME='testbot',
+    SITE_URL='https://site.test',
+)
+
+
+@override_settings(**TG_GROUP_SETTINGS)
+class TelegramGroupWebhookTests(APITestCase):
+    """my_chat_member / chat_member / guruh xabarlari va /register."""
+
+    def setUp(self):
+        cache.clear()
+        self.group = UserGroup.objects.create(name='TG-G13', slug='tg-g13')
+        self.user = create_test_user(
+            'tg_group_user@test.com', role=User.ROLE_STUDENT, telegram_id=501
+        )
+
+    def _post(self, payload, secret='secret123'):
+        return self.client.post(
+            reverse('telegram_webhook', args=[secret]),
+            payload,
+            content_type='application/json',
+        )
+
+    def _linked_chat(self, chat_id=-1001234567890, title='G13', group=None):
+        return TelegramChat.objects.create(
+            chat_id=chat_id,
+            title=title,
+            chat_type='supergroup',
+            group=group or self.group,
+            auto_sync=True,
+            is_active=True,
+        )
+
+    def _member_update(self, status='member', user_id=501, chat_id=-1001234567890):
+        return {'chat_member': {
+            'chat': {'id': chat_id, 'title': 'G13', 'type': 'supergroup'},
+            'new_chat_member': {
+                'status': status,
+                'user': {
+                    'id': user_id, 'first_name': 'Ali',
+                    'username': 'ali', 'is_bot': False,
+                },
+            },
+        }}
+
+    def _message(self, text='', user_id=501, chat_id=-1001234567890, **extra):
+        payload = {'message': {
+            'chat': {'id': chat_id, 'title': 'G13', 'type': 'supergroup'},
+            'from': {
+                'id': user_id, 'first_name': 'Ali',
+                'username': 'ali', 'is_bot': False,
+            },
+            'text': text,
+        }}
+        payload['message'].update(extra)
+        return payload
+
+    def test_my_chat_member_creates_chat(self):
+        response = self._post({'my_chat_member': {
+            'chat': {'id': -100555, 'title': 'G13', 'type': 'supergroup'},
+            'new_chat_member': {'status': 'administrator'},
+        }})
+        self.assertEqual(response.status_code, 200)
+        chat = TelegramChat.objects.get(chat_id=-100555)
+        self.assertTrue(chat.is_active)
+        self.assertEqual(chat.bot_status, 'administrator')
+
+    def test_my_chat_member_kicked_deactivates(self):
+        TelegramChat.objects.create(
+            chat_id=-100556, title='Old', chat_type='supergroup'
+        )
+        self._post({'my_chat_member': {
+            'chat': {'id': -100556, 'title': 'Old', 'type': 'supergroup'},
+            'new_chat_member': {'status': 'kicked'},
+        }})
+        chat = TelegramChat.objects.get(chat_id=-100556)
+        self.assertFalse(chat.is_active)
+        self.assertEqual(chat.bot_status, 'kicked')
+
+    def test_group_message_records_and_links_member(self):
+        self._post(self._message('salom'))
+        chat = TelegramChat.objects.get(chat_id=-1001234567890)
+        member = chat.members.get(telegram_id=501)
+        self.assertEqual(member.status, 'member')
+        self.assertEqual(member.site_user_id, self.user.id)
+
+    def test_group_start_does_not_link_group_chat_id(self):
+        self._post(self._message('/start'))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.telegram_id, 501)
+        self.assertTrue(
+            TelegramChatMember.objects.filter(telegram_id=501).exists()
+        )
+
+    @patch('api.telegram.send_message')
+    def test_register_assigns_registered_member(self, mock_send):
+        self._linked_chat()
+        self._post(self._message('/register'))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.group_id, self.group.id)
+        self.assertTrue(mock_send.called)
+
+    @patch('api.telegram.send_message')
+    def test_register_unregistered_member_creates_no_user(self, mock_send):
+        self._linked_chat()
+        self._post(self._message('/register', user_id=777))
+        self.assertFalse(User.objects.filter(telegram_id=777).exists())
+        member = TelegramChatMember.objects.get(telegram_id=777)
+        self.assertIsNone(member.site_user_id)
+        self.assertTrue(mock_send.called)
+        self.assertIn('site.test', str(mock_send.call_args.kwargs.get('reply_markup')))
+
+    def test_chat_member_join_assigns_user(self):
+        self._linked_chat()
+        self._post(self._member_update('member'))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.group_id, self.group.id)
+
+    def test_chat_member_leave_unassigns_user(self):
+        self._linked_chat()
+        self.user.group = self.group
+        self.user.save(update_fields=['group'])
+        TelegramChatMember.objects.create(
+            chat=TelegramChat.objects.get(chat_id=-1001234567890),
+            telegram_id=501, status='member', is_member=True,
+            site_user=self.user,
+        )
+        self._post(self._member_update('left'))
+        self.user.refresh_from_db()
+        self.assertIsNone(self.user.group_id)
+
+    def test_leave_moves_to_latest_other_linked_chat(self):
+        other_group = UserGroup.objects.create(name='TG-G14', slug='tg-g14')
+        first = self._linked_chat()
+        second = self._linked_chat(chat_id=-100999, title='G14', group=other_group)
+        self.user.group = self.group
+        self.user.save(update_fields=['group'])
+        TelegramChatMember.objects.create(
+            chat=first, telegram_id=501, status='member',
+            is_member=True, site_user=self.user,
+        )
+        TelegramChatMember.objects.create(
+            chat=second, telegram_id=501, status='member',
+            is_member=True, site_user=self.user,
+        )
+        self._post(self._member_update('left'))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.group_id, other_group.id)
+
+    def test_join_request_is_pending(self):
+        self._post({'chat_join_request': {
+            'chat': {'id': -100777, 'title': 'G13', 'type': 'supergroup'},
+            'from': {'id': 888, 'first_name': 'New', 'username': 'new'},
+        }})
+        member = TelegramChatMember.objects.get(telegram_id=888)
+        self.assertEqual(member.status, 'pending')
+
+    def test_link_user_rejects_group_chat_id(self):
+        ok, message = _link_user(self.user, -100123, 'group')
+        self.assertFalse(ok)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.telegram_id, 501)
+
+
+@override_settings(**TG_GROUP_SETTINGS)
+class TelegramGroupSyncTests(APITestCase):
+    """Login/registratsiya paytida guruh biriktirish."""
+
+    def setUp(self):
+        cache.clear()
+        self.group = UserGroup.objects.create(name='TG Sync', slug='tg-sync')
+        self.chat = TelegramChat.objects.create(
+            chat_id=-1004242, title='Sync', chat_type='supergroup',
+            group=self.group, auto_sync=True, is_active=True,
+        )
+
+    def _member(self, telegram_id, site_user=None):
+        return TelegramChatMember.objects.create(
+            chat=self.chat, telegram_id=telegram_id, status='member',
+            is_member=True, site_user=site_user,
+        )
+
+    def test_login_assigns_linked_group(self):
+        user = create_test_user(
+            'tg_sync_user@test.com', role=User.ROLE_STUDENT, telegram_id=601
+        )
+        self._member(601, site_user=user)
+        login_or_create_user({'id': 601, 'first_name': 'Ali'})
+        user.refresh_from_db()
+        self.assertEqual(user.group_id, self.group.id)
+
+    def test_login_moves_from_other_group(self):
+        other = UserGroup.objects.create(name='TG Other', slug='tg-other')
+        user = create_test_user(
+            'tg_sync_move@test.com', role=User.ROLE_STUDENT, telegram_id=602
+        )
+        user.group = other
+        user.save(update_fields=['group'])
+        self._member(602, site_user=user)
+        login_or_create_user({'id': 602, 'first_name': 'Ali'})
+        user.refresh_from_db()
+        self.assertEqual(user.group_id, self.group.id)
+
+    def test_teacher_is_not_moved(self):
+        teacher = create_test_user(
+            'tg_sync_teacher@test.com', role=User.ROLE_TEACHER, telegram_id=603
+        )
+        self._member(603, site_user=teacher)
+        login_or_create_user({'id': 603, 'first_name': 'Ustoz'})
+        teacher.refresh_from_db()
+        self.assertIsNone(teacher.group_id)
+
+    def test_auto_sync_off_skips_assignment(self):
+        self.chat.auto_sync = False
+        self.chat.save(update_fields=['auto_sync'])
+        user = create_test_user(
+            'tg_sync_off@test.com', role=User.ROLE_STUDENT, telegram_id=604
+        )
+        self._member(604, site_user=user)
+        login_or_create_user({'id': 604, 'first_name': 'Ali'})
+        user.refresh_from_db()
+        self.assertIsNone(user.group_id)
+
+
+@override_settings(**TG_GROUP_SETTINGS)
+class AdminTelegramChatTests(APITestCase):
+    """Admin: chat qo'shish/bog'lash/sinxronlash va a'zolar."""
+
+    def setUp(self):
+        self.group = UserGroup.objects.create(name='TG Admin', slug='tg-admin')
+        self.teacher = create_test_user(
+            'tg_admin_teacher@test.com', role=User.ROLE_TEACHER
+        )
+        self.student = create_test_user(
+            'tg_admin_student@test.com', role=User.ROLE_STUDENT
+        )
+        self.teacher_client = authed_client(
+            Token.objects.create(user=self.teacher)
+        )
+        self.student_client = authed_client(
+            Token.objects.create(user=self.student)
+        )
+
+    @patch('api.admin_api.tg_api')
+    def test_add_chat(self, mock_api):
+        mock_api.return_value = {
+            'id': -100888, 'title': 'G13 admin',
+            'type': 'supergroup', 'username': 'g13admin',
+        }
+        response = self.teacher_client.post(
+            reverse('admin_telegram_chats'),
+            {'action': 'add', 'chat': '@g13admin'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        chat = TelegramChat.objects.get(chat_id=-100888)
+        self.assertEqual(chat.title, 'G13 admin')
+
+    @patch('api.admin_api.tg_api')
+    def test_add_private_chat_rejected(self, mock_api):
+        mock_api.return_value = {'id': 999, 'type': 'private'}
+        response = self.teacher_client.post(
+            reverse('admin_telegram_chats'),
+            {'action': 'add', 'chat': '999'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_link_and_sync_moves_user(self):
+        chat = TelegramChat.objects.create(
+            chat_id=-100889, title='G13', chat_type='supergroup'
+        )
+        TelegramChatMember.objects.create(
+            chat=chat, telegram_id=701, status='member',
+            is_member=True, site_user=self.student,
+        )
+        link = self.teacher_client.post(
+            reverse('admin_telegram_chat_detail', args=[chat.pk]),
+            {'action': 'link', 'group_id': self.group.id},
+            format='json',
+        )
+        self.assertEqual(link.status_code, 200, link.data)
+        sync = self.teacher_client.post(
+            reverse('admin_telegram_chat_detail', args=[chat.pk]),
+            {'action': 'sync'},
+            format='json',
+        )
+        self.assertEqual(sync.status_code, 200, sync.data)
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.group_id, self.group.id)
+
+    def test_member_list_reports_missing(self):
+        chat = TelegramChat.objects.create(
+            chat_id=-100890, title='G13', chat_type='supergroup'
+        )
+        TelegramChatMember.objects.create(
+            chat=chat, telegram_id=702, status='member', is_member=True
+        )
+        response = self.teacher_client.get(
+            reverse('admin_telegram_chat_detail', args=[chat.pk])
+            + '?status=active&site=missing'
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data['members']), 1)
+        self.assertEqual(response.data['members'][0]['site_status'], 'missing')
+
+    def test_student_forbidden(self):
+        self.assertEqual(
+            self.student_client.get(reverse('admin_telegram_chats')).status_code,
+            403,
+        )
+
+    def test_groups_payload_includes_telegram_chats(self):
+        TelegramChat.objects.create(
+            chat_id=-100891, title='G13 badge', chat_type='supergroup',
+            group=self.group,
+        )
+        response = self.teacher_client.get(reverse('admin_groups'))
+        self.assertEqual(response.status_code, 200)
+        target = next(
+            item for item in response.data['groups'] if item['id'] == self.group.id
+        )
+        self.assertEqual(len(target['telegram_chats']), 1)
+        self.assertEqual(target['telegram_chats'][0]['title'], 'G13 badge')
+
+
+class DeviceAccountTests(APITestCase):
+    """Bir qurilma — bir hisob; almashtirish va fingerprint."""
+
+    def setUp(self):
+        cache.clear()
+        self.user_a = create_test_user('device_a@test.com', password='passA123')
+        self.user_b = create_test_user('device_b@test.com', password='passB123')
+        self.headers = {
+            'HTTP_X_DEVICE_ID': 'device-test-1',
+            'HTTP_X_DEVICE_FINGERPRINT': 'fp-test-1',
+            'HTTP_X_DEVICE_PLATFORM': 'web',
+        }
+
+    def _login(self, email, password, headers=None):
+        return self.client.post(
+            reverse('login'),
+            {'email': email, 'password': password},
+            format='json',
+            **(headers or self.headers),
+        )
+
+    def test_login_binds_device(self):
+        response = self._login('device_a@test.com', 'passA123')
+        self.assertEqual(response.status_code, 200)
+        device = Device.objects.get(device_id='device-test-1')
+        self.assertEqual(device.user_id, self.user_a.id)
+
+    def test_second_account_blocked(self):
+        self._login('device_a@test.com', 'passA123')
+        response = self._login('device_b@test.com', 'passB123')
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data['code'], 'device_linked')
+        self.assertNotIn('token', response.data)
+        device = Device.objects.get(device_id='device-test-1')
+        self.assertEqual(device.user_id, self.user_a.id)
+
+    def test_release_allows_switch(self):
+        self._login('device_a@test.com', 'passA123')
+        release = self.client.post(
+            reverse('device_release'), {}, format='json', **self.headers
+        )
+        self.assertEqual(release.status_code, 200)
+        response = self._login('device_b@test.com', 'passB123')
+        self.assertEqual(response.status_code, 200)
+        device = Device.objects.get(device_id='device-test-1')
+        self.assertEqual(device.user_id, self.user_b.id)
+
+    def test_register_on_linked_device_blocked(self):
+        self._login('device_a@test.com', 'passA123')
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'device_new@test.com',
+                'password': 'newpass123',
+                'first_name': 'New',
+            },
+            format='json',
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(User.objects.filter(email='device_new@test.com').exists())
+
+    def test_register_on_new_device_binds(self):
+        response = self.client.post(
+            reverse('register'),
+            {
+                'email': 'device_new@test.com',
+                'password': 'newpass123',
+                'first_name': 'New',
+            },
+            format='json',
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 201)
+        user = User.objects.get(email='device_new@test.com')
+        device = Device.objects.get(device_id='device-test-1')
+        self.assertEqual(device.user_id, user.id)
+
+    def test_fingerprint_links_same_account_in_new_context(self):
+        self._login('device_a@test.com', 'passA123')
+        new_context = {
+            'HTTP_X_DEVICE_ID': 'device-test-2',
+            'HTTP_X_DEVICE_FINGERPRINT': 'fp-test-1',
+            'HTTP_X_DEVICE_PLATFORM': 'telegram',
+        }
+        response = self._login(
+            'device_a@test.com', 'passA123', headers=new_context
+        )
+        self.assertEqual(response.status_code, 200)
+        device = Device.objects.get(device_id='device-test-2')
+        self.assertEqual(device.user_id, self.user_a.id)
+
+        other_context = {
+            'HTTP_X_DEVICE_ID': 'device-test-3',
+            'HTTP_X_DEVICE_FINGERPRINT': 'fp-test-1',
+            'HTTP_X_DEVICE_PLATFORM': 'web',
+        }
+        blocked = self._login(
+            'device_b@test.com', 'passB123', headers=other_context
+        )
+        self.assertEqual(blocked.status_code, 409)
+
+    def test_status_endpoint(self):
+        self._login('device_a@test.com', 'passA123')
+        response = self.client.get(reverse('device_status'), **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['linked'])
+        self.assertIn('***@', response.data['account']['email_masked'])
+
+    @patch('api.telegram.verify_init_data')
+    def test_webapp_login_blocked_on_linked_device(self, mock_verify):
+        create_test_user(
+            'tg_device_user@test.com',
+            role=User.ROLE_STUDENT,
+            telegram_id=900,
+        )
+        self._login('device_a@test.com', 'passA123')
+        mock_verify.return_value = {'id': 900, 'first_name': 'TG'}
+        response = self.client.post(
+            reverse('telegram_webapp_login'),
+            {'init_data': 'fake'},
+            format='json',
+            **self.headers,
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data['code'], 'device_linked')

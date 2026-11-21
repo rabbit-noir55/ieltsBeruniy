@@ -882,3 +882,172 @@ class CambridgeBook(models.Model):
             if getattr(self, f'{skill}_payload'):
                 names.append(skill)
         return names
+
+
+class TelegramChat(models.Model):
+    """Bot a'zo bo'lgan Telegram guruh — sayt guruhiga bog'lanadi.
+
+    `chat_id` guruh uchun **manfiy** bo'ladi; u hech qachon
+    `User.telegram_id`ga yozilmaydi.
+    """
+
+    BOT_STATUS_CHOICES = [
+        ('member', 'A\'zo'),
+        ('administrator', 'Administrator'),
+        ('left', 'Chiqgan'),
+        ('kicked', 'Chiqarilgan'),
+    ]
+
+    chat_id = models.BigIntegerField(unique=True, db_index=True)
+    title = models.CharField(max_length=255, blank=True, default='')
+    username = models.CharField(max_length=64, blank=True, default='')
+    chat_type = models.CharField(max_length=20, blank=True, default='')
+    group = models.ForeignKey(
+        UserGroup, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='telegram_chats',
+    )
+    auto_sync = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
+    member_count = models.PositiveIntegerField(default=0)
+    bot_status = models.CharField(
+        max_length=20, choices=BOT_STATUS_CHOICES, blank=True, default=''
+    )
+    linked_at = models.DateTimeField(null=True, blank=True)
+    linked_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='linked_telegram_chats',
+    )
+    last_update_at = models.DateTimeField(null=True, blank=True)
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-last_update_at', 'title']
+        indexes = [
+            models.Index(fields=['group']),
+            models.Index(fields=['is_active']),
+        ]
+
+    def __str__(self):
+        return self.title or str(self.chat_id)
+
+    @property
+    def is_linked(self):
+        return self.group_id is not None
+
+
+class TelegramChatMember(models.Model):
+    """TG guruhdagi a'zo (bot ko'rgan). Sayt hisobi ixtiyoriy bog'lanadi."""
+
+    STATUS_CHOICES = [
+        ('creator', 'Egasi'),
+        ('administrator', 'Administrator'),
+        ('member', 'A\'zo'),
+        ('restricted', 'Cheklangan'),
+        ('left', 'Chiqgan'),
+        ('kicked', 'Chiqarilgan'),
+        ('pending', 'Kutilmoqda'),
+    ]
+    ACTIVE_STATUSES = {'creator', 'administrator', 'member', 'restricted'}
+
+    chat = models.ForeignKey(
+        TelegramChat, on_delete=models.CASCADE, related_name='members'
+    )
+    telegram_id = models.BigIntegerField(db_index=True)
+    username = models.CharField(max_length=64, blank=True, default='')
+    first_name = models.CharField(max_length=150, blank=True, default='')
+    last_name = models.CharField(max_length=150, blank=True, default='')
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default='member'
+    )
+    is_member = models.BooleanField(null=True, blank=True)
+    source = models.CharField(max_length=20, blank=True, default='')
+    site_user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='telegram_chat_memberships',
+    )
+    joined_at = models.DateTimeField(null=True, blank=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    left_at = models.DateTimeField(null=True, blank=True)
+    registered_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['chat', 'telegram_id'],
+                name='uniq_telegram_chat_member',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['chat', 'status']),
+            models.Index(fields=['site_user']),
+        ]
+
+    def __str__(self):
+        return f'{self.display_name} @ {self.chat_id}'
+
+    @property
+    def is_active_member(self):
+        if self.status not in self.ACTIVE_STATUSES:
+            return False
+        if self.status == 'restricted' and self.is_member is False:
+            return False
+        return True
+
+    @property
+    def display_name(self):
+        name = f'{self.first_name} {self.last_name}'.strip()
+        return name or self.username or str(self.telegram_id)
+
+    @property
+    def site_status(self):
+        if not self.site_user_id:
+            return 'missing'
+        if self.site_user.is_blocked:
+            return 'blocked'
+        if self.site_user.role == User.ROLE_TEACHER:
+            return 'teacher'
+        return 'student'
+
+
+class Device(models.Model):
+    """Bitta qurilma — bitta hisob. Brauzer / Telegram / app o'rtasida.
+
+    `device_id` — klient UUID; `fingerprint` — normalizatsiyalangan signallar
+    hash'i (bir xil qurilmani turli kontekstlarda bog'lash uchun).
+    """
+
+    PLATFORM_CHOICES = [
+        ('web', 'Brauzer'),
+        ('telegram', 'Telegram'),
+        ('android', 'Android ilova'),
+        ('ios', 'iOS ilova'),
+    ]
+
+    device_id = models.CharField(max_length=64, unique=True)
+    fingerprint = models.CharField(max_length=64, blank=True, default='', db_index=True)
+    platform = models.CharField(
+        max_length=20, choices=PLATFORM_CHOICES, blank=True, default='web'
+    )
+    user_agent = models.TextField(blank=True, default='')
+    user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='devices',
+    )
+    first_seen = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(auto_now=True)
+    linked_at = models.DateTimeField(null=True, blank=True)
+    released_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-last_seen']
+        indexes = [
+            models.Index(fields=['fingerprint']),
+            models.Index(fields=['user']),
+        ]
+
+    def __str__(self):
+        return f'{self.platform} {self.device_id[:12]}'

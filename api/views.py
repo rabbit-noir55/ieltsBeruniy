@@ -21,6 +21,15 @@ from .attendance import distance_m, is_lesson_day, now_tashkent
 from .permissions import BLOCKED_MESSAGE
 from .throttles import AuthThrottle
 from . import pin_guard, webauthn
+from .devices import (
+    account_summary,
+    bind_device,
+    device_conflict,
+    new_account_conflict,
+    release_device,
+    resolve_device,
+)
+from .telegram_groups import sync_user_groups
 from .models import (
     Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup,
     WebAuthnCredential,
@@ -56,13 +65,39 @@ def health(request):
     })
 
 
+def _device_blocked_response(user):
+    return Response(
+        {
+            'detail': "Bu qurilma boshqa hisobga bog'langan. "
+                      "Boshqa hisob bilan kirish uchun hisobni almashtiring.",
+            'code': 'device_linked',
+            'account': account_summary(user),
+        },
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
+def _sync_user_groups_safe(user):
+    try:
+        sync_user_groups(user, reason='site_login')
+    except Exception:
+        pass
+
+
 @api_view(['POST'])
 @permission_classes([permissions.AllowAny])
 @throttle_classes([AuthThrottle])
 def register(request):
+    device = resolve_device(request)
+    linked = new_account_conflict(device)
+    if linked:
+        return _device_blocked_response(linked)
+
     serializer = RegisterSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
     user = serializer.save()
+    bind_device(device, user)
+    _sync_user_groups_safe(user)
     token, _ = Token.objects.get_or_create(user=user)
     return Response(
         {'token': token.key, 'user': UserSerializer(user).data},
@@ -92,6 +127,14 @@ def login(request):
             {'detail': BLOCKED_MESSAGE},
             status=status.HTTP_403_FORBIDDEN,
         )
+
+    device = resolve_device(request)
+    linked = device_conflict(device, user)
+    if linked:
+        return _device_blocked_response(linked)
+
+    bind_device(device, user)
+    _sync_user_groups_safe(user)
     token, _ = Token.objects.get_or_create(user=user)
     return Response({'token': token.key, 'user': UserSerializer(user).data})
 
@@ -138,15 +181,25 @@ def google_login(request):
 
     # Email bo'yicha user topish
     user = User.objects.filter(email__iexact=email).first()
+    device = resolve_device(request)
 
     if user:
         # Ustoz allowlist'idagi email bo'lsa — rolni ustozga ko'taramiz.
         if is_teacher_email and user.role != User.ROLE_TEACHER:
             user.role = User.ROLE_TEACHER
             user.save(update_fields=['role'])
+        linked = device_conflict(device, user)
+        if linked:
+            return _device_blocked_response(linked)
+        bind_device(device, user)
+        _sync_user_groups_safe(user)
         # Mavjud user — token qaytar
         token, _ = Token.objects.get_or_create(user=user)
         return Response({'token': token.key, 'user': UserSerializer(user).data})
+
+    linked = new_account_conflict(device)
+    if linked:
+        return _device_blocked_response(linked)
 
     # Yangi user yaratish. Parol ataylab o'rnatilmaydi: foydalanuvchi Google
     # bilan kiradi, xohlasa Sozlamalarda o'z parolini qo'yadi.
@@ -158,12 +211,44 @@ def google_login(request):
     )
     user.set_unusable_password()
     user.save()  # save() will auto-generate unique username from email
+    bind_device(device, user)
 
     token, _ = Token.objects.get_or_create(user=user)
     return Response(
         {'token': token.key, 'user': UserSerializer(user).data},
         status=status.HTTP_201_CREATED,
     )
+
+
+@api_view(['GET'])
+@permission_classes([permissions.AllowAny])
+@throttle_classes([AuthThrottle])
+def device_status(request):
+    """Qurilma qaysi hisobga bog'langanini qaytaradi (login ekrani uchun)."""
+    device = resolve_device(request)
+    if device and device.user_id:
+        return Response({
+            'linked': True,
+            'account': account_summary(device.user),
+            'platform': device.platform,
+            'can_switch': True,
+        })
+    return Response({
+        'linked': False,
+        'account': None,
+        'platform': device.platform if device else 'web',
+        'can_switch': False,
+    })
+
+
+@api_view(['POST'])
+@permission_classes([permissions.AllowAny])
+@throttle_classes([AuthThrottle])
+def device_release(request):
+    """Qurilma–hisob bog'lanishini uzadi (hisobni almashtirish)."""
+    device = resolve_device(request)
+    release_device(device)
+    return Response({'ok': True})
 
 
 @api_view(['GET', 'PATCH'])

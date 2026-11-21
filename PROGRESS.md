@@ -11,6 +11,24 @@
 
 ## Bajarilgan
 
+### 2026-11-21 — Telegram guruh sinxronizatsiyasi va qurilma nazorati
+
+- [x] Modellar: `TelegramChat`, `TelegramChatMember`, `Device`; migratsiyalar `0040`, `0041`
+- [x] `api/telegram_groups.py`: Bot API (429 retry), chat/a'zo upsert, link/unlink,
+      `sync_user_groups`, `recompute_after_leave`, `sync_chat`, `refresh_chat`
+- [x] Webhook: `my_chat_member`, `chat_member`, `chat_join_request`, guruh xabarlari,
+      `new_chat_members`/`left_chat_member`, `/register` — **hisob avtomatik yaratilmaydi**
+- [x] Login hooklari: webapp-login, device poll, contact — keyin `sync_user_groups`
+- [x] Admin API: `/admin/telegram/chats/` (list/add/detail/actions), `allowed_updates`,
+      guruhlarda `telegram_chat` + `telegram_auto_sync`
+- [x] `api/devices.py`: `device_id` + fingerprint, cross-context linking, 409
+      `device_linked`, release; register/login/google/webapp/device-poll integratsiyasi
+- [x] Testlar: 153 OK (21 Telegram guruh + 8 qurilma testi qo'shildi)
+- [ ] `0040`/`0041` Neon bazaga **hali qo'llanmagan** — ruxsat talab qilindi, klassifikator
+      rad etdi; lokal server eski kod bilan ishlayapti, deploy oldidan `migrate` shart
+- Playwright (backend mock): AdminTelegram desktop + mobil, a'zolar modali,
+  AdminGroups TG select/badge — overflow yo'q
+
 ### 2026-11-20 — onlayn darslar va guruh kontenti
 
 - [x] Modellar: LessonPlaylist, LessonVideo, VideoLike, VideoComment, GroupResource, CambridgeMock

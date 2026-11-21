@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import time
 from datetime import timedelta
@@ -14,6 +15,8 @@ from django.utils import timezone
 from rest_framework.authtoken.models import Token
 
 from .models import TelegramLoginRequest, User
+
+logger = logging.getLogger(__name__)
 
 DEVICE_CODE_TTL = 300  # 5 daqiqa
 INIT_DATA_MAX_AGE = 3600  # 1 soat
@@ -142,6 +145,13 @@ def login_or_create_user(tg_user):
 
     if user.is_blocked:
         raise TelegramAuthError('Hisobingiz bloklangan.')
+
+    # TG guruh a'zoligi bo'yicha sayt guruhiga biriktirish (xato loginni buzmaydi)
+    try:
+        from .telegram_groups import sync_user_groups
+        sync_user_groups(user, tg_id=tg_id, reason='webapp_login')
+    except Exception:
+        logger.exception('Telegram guruh sinxronizatsiyasi xatosi')
 
     token, _ = Token.objects.get_or_create(user=user)
     return user, token

@@ -231,3 +231,46 @@ o'quvchiga ko'rinmaydi.
 - `GET /games/` va `GET /tools/` — `?device=desktop|mobile`; `device_type="both"`
   elementlar ikkalasida ham chiqadi.
 - Admin `save` qabul qiladi: `device_type: "both" | "desktop" | "mobile"`.
+
+---
+
+## Telegram guruh → sayt guruhi
+
+Bot Telegram guruhga qo'shiladi; ustoz uni sayt guruhiga bog'laydi. A'zo saytda
+Telegram orqali **kirgach** (yoki `/register` bosgach) sayt guruhi avtomatik
+biriktiriladi. Hisob avtomatik yaratilmaydi — foydalanuvchi saytda ro'yxatdan
+o'tadi. Guruh `chat_id` (manfiy) hech qachon `User.telegram_id` ga yozilmaydi.
+
+| Endpoint | Method | Izoh |
+|---|---|---|
+| `/admin/telegram/` | GET | Webhook holati: `token_configured`, `secret_configured`, `webapp_url_configured`, `webhook_set`, `chats_count`, `allowed_updates_required/actual/ok`, `needs_webhook_reapply`, `pending_update_count` |
+| `/admin/telegram/` | POST | `action`: `set_webhook` \| `delete_webhook` \| `set_commands` |
+| `/admin/telegram/chats/` | GET | `{chats[], groups[]}` — chatda `group_id`, `auto_sync`, `is_active`, `bot_status`, `active_member_count`, `linked_member_count` |
+| `/admin/telegram/chats/` | POST | `{action: "add", chat: "@username" yoki "-100…"}` |
+| `/admin/telegram/chats/<id>/` | GET | `?status=active\|left\|all&site=linked\|missing&q=&limit=&offset=` → `{chat, members[], counts}` |
+| `/admin/telegram/chats/<id>/` | POST | `action`: `link` (`group_id`), `unlink`, `auto_sync` (`value`), `sync`, `refresh`, `delete`, `assign`/`unassign` (`member`) |
+
+`POST /admin/groups/` `save` qabul qiladi: `telegram_chat` (chat id yoki `null`),
+`telegram_auto_sync`. `GET /admin/groups/` har bir guruhda `telegram_chats[]`.
+
+Webhook `allowed_updates = message, my_chat_member, chat_member, chat_join_request`.
+Guruhda `/register` a'zolikni yozadi va sayt havolasini qaytaradi. Qo'shilish →
+biriktirish; chiqish → guruh mos bo'lsa `group=null` (boshqa linked chat bo'lsa
+o'shanga ko'chirish). `sync` faqat DB'dan ishlaydi; `refresh` — Bot API'dan.
+
+## Bir qurilma — bir hisob
+
+Auth so'rovlariga ixtiyoriy headerlar: `X-Device-Id`, `X-Device-Fingerprint`,
+`X-Device-Platform` (`web|telegram|android`). Bir xil fingerprint yangi
+`device_id` bilan kelsa, mavjud bog'langan hisobga ulanadi.
+
+| Endpoint | Method | Javob |
+|---|---|---|
+| `/auth/device/status/` | GET | `{linked, platform, can_switch, account}` (AllowAny) |
+| `/auth/device/release/` | POST | `{ok: true}` — bog'lanishni uzadi (AllowAny) |
+
+`register`, `login`, `google`, `telegram/webapp-login`, `telegram/device/poll`
+boshqa hisobga bog'langan qurilmada **409**:
+`{detail, code: "device_linked", account: {name, email_masked}}` — token
+berilmaydi, yangi hisob yaratilmaydi. Chiqish (logout) qurilma bog'lanishini
+saqlaydi. Ustozlar uchun ham bir xil qoida. Migratsiyalar: `0040`, `0041`.

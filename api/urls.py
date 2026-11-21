@@ -30,6 +30,8 @@ urlpatterns = [
     path('auth/register/', views.register, name='register'),
     path('auth/login/', views.login, name='login'),
     path('auth/me/', views.me, name='me'),
+    path('auth/device/status/', views.device_status, name='device_status'),
+    path('auth/device/release/', views.device_release, name='device_release'),
     path('auth/change-password/', views.change_password, name='change_password'),
     path('auth/set-pin/', views.set_pin, name='set_pin'),
     path(
@@ -122,6 +124,16 @@ urlpatterns = [
     path('admin/attendance/qr/', admin_api.attendance_qr, name='admin_attendance_qr'),
     path('admin/league/checks/', admin_api.league_checks, name='admin_league_checks'),
     path('admin/telegram/', admin_api.telegram_control, name='admin_telegram_control'),
+    path(
+        'admin/telegram/chats/',
+        admin_api.telegram_chats,
+        name='admin_telegram_chats',
+    ),
+    path(
+        'admin/telegram/chats/<int:chat_pk>/',
+        admin_api.telegram_chat_detail,
+        name='admin_telegram_chat_detail',
+    ),
     path('admin/ai/providers/', admin_api.ai_providers, name='admin_ai_providers'),
     path('admin/ai/models/', admin_api.ai_models, name='admin_ai_models'),
     path('admin/ai/usage/', admin_api.ai_usage, name='admin_ai_usage'),

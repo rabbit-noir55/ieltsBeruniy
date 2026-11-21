@@ -25,6 +25,23 @@ from .telegram_auth import (
     login_or_create_user,
     verify_init_data,
 )
+from .devices import (
+    account_summary,
+    bind_device,
+    device_conflict,
+    new_account_conflict,
+    resolve_device,
+)
+from .telegram_groups import (
+    GROUP_CHAT_TYPES,
+    deactivate_chat,
+    link_membership,
+    mark_member_left,
+    recompute_after_leave,
+    sync_user_groups,
+    upsert_chat,
+    upsert_member,
+)
 from .throttles import AuthThrottle
 
 logger = logging.getLogger(__name__)
@@ -105,6 +122,11 @@ REMOVE_KEYBOARD = {'remove_keyboard': True}
 
 def _link_user(user, chat_id, tg_username):
     """Telegram hisobni sayt useriga bog'laydi."""
+    try:
+        if int(chat_id) <= 0:
+            return False, "❌ Guruh chati sayt hisobiga bog'lanmaydi."
+    except (TypeError, ValueError):
+        return False, "❌ Telegram chat id xato."
     if user.telegram_id and user.telegram_id != chat_id:
         return False, "❌ Bu sayt hisobi boshqa Telegram akkauntga bog'langan."
     try:
@@ -115,6 +137,14 @@ def _link_user(user, chat_id, tg_username):
     except IntegrityError:
         return False, "❌ Bu Telegram akkaunt boshqa hisobga bog'langan."
     return True, '✅ Telegram hisobingiz ulandi!'
+
+
+def _sync_user_groups_safe(user, reason=''):
+    """Guruh sinxronizatsiyasi login/javobni buzmasligi kerak."""
+    try:
+        sync_user_groups(user, reason=reason)
+    except Exception:
+        logger.exception('Telegram guruh sinxronizatsiyasi xatosi')
 
 
 def webhook(request, secret):
@@ -132,6 +162,15 @@ def webhook(request, secret):
             data = {}
 
     message = data.get('message') or {}
+
+    # ── Guruh a'zoligi / bot holati yangilanishlari ─────────────────────────
+    if data.get('my_chat_member'):
+        return _handle_my_chat_member(data)
+    if data.get('chat_member'):
+        return _handle_chat_member(data)
+    if data.get('chat_join_request'):
+        return _handle_chat_join_request(data)
+
     chat = message.get('chat') or {}
     chat_id = chat.get('id')
     text = (message.get('text') or '').strip()
@@ -142,6 +181,14 @@ def webhook(request, secret):
 
     if not chat_id:
         return JsonResponse({'ok': True})
+
+    # Guruh (manfiy chat_id) — alohida ishlanadi; private oqim o'zgarmaydi.
+    if chat.get('type') in GROUP_CHAT_TYPES or (chat_id or 0) < 0:
+        try:
+            return _handle_group_message(message, chat, chat_id)
+        except Exception:
+            logger.exception('Telegram guruh yangilanishini qayta ishlashda xato')
+            return JsonResponse({'ok': True})
 
     # ── Telefon raqam (contact) keldi ──────────────────────────────────────
     contact = message.get('contact') or {}
@@ -169,6 +216,7 @@ def webhook(request, secret):
             ok, reply = _link_user(user, chat_id, tg_username)
             if ok:
                 approve_pending_for_chat(chat_id, user)
+                _sync_user_groups_safe(user, 'contact')
             send_message(
                 chat_id,
                 reply if not ok else f"{reply}\n\nEndi saytga Telegram orqali kirishingiz mumkin.",
@@ -196,6 +244,7 @@ def webhook(request, secret):
             ok, reply = _link_user(user, chat_id, tg_username)
             if ok:
                 approve_pending_for_chat(chat_id, user)
+                _sync_user_groups_safe(user, 'start')
             send_message(chat_id, reply, button_url=webapp_url() or None)
             return JsonResponse({'ok': True})
 
@@ -231,6 +280,7 @@ def webhook(request, secret):
                     ok, _reply = _link_user(linked_user, chat_id, tg_username)
                     if ok:
                         approve_device_request(login_request, linked_user, chat_id)
+                        _sync_user_groups_safe(linked_user, 'device_link')
                         send_message(
                             chat_id,
                             '✅ Kirish tasdiqlandi. Ilovaga qaytib davom eting.',
@@ -253,6 +303,8 @@ def webhook(request, secret):
             user = User.objects.filter(pk=user_id).first()
             if user:
                 ok, reply = _link_user(user, chat_id, tg_username)
+                if ok:
+                    _sync_user_groups_safe(user, 'signed_link')
                 send_message(chat_id, reply, button_url=webapp_url() or None)
             else:
                 send_message(chat_id, '❌ Foydalanuvchi topilmadi')
@@ -263,6 +315,133 @@ def webhook(request, secret):
         return JsonResponse({'ok': True})
 
     return JsonResponse({'ok': True})
+
+
+# ── Guruh yangilanishlari ───────────────────────────────────────────────────
+
+
+def _site_login_url():
+    return (
+        getattr(settings, 'SITE_URL', '')
+        or getattr(settings, 'TELEGRAM_WEBAPP_URL', '')
+        or bot_url()
+    ).rstrip('/')
+
+
+def _handle_my_chat_member(data):
+    update = data.get('my_chat_member') or {}
+    chat = update.get('chat') or {}
+    new_member = update.get('new_chat_member') or {}
+    status_value = (new_member.get('status') or '').strip()
+    if not chat.get('id') or chat.get('type') not in GROUP_CHAT_TYPES:
+        return JsonResponse({'ok': True})
+    if status_value in ('left', 'kicked'):
+        deactivate_chat(chat.get('id'), status=status_value)
+    else:
+        upsert_chat(chat, bot_status=status_value, is_active=True)
+    return JsonResponse({'ok': True})
+
+
+def _handle_chat_member(data):
+    update = data.get('chat_member') or {}
+    chat_data = update.get('chat') or {}
+    new_member = update.get('new_chat_member') or {}
+    user_data = new_member.get('user') or {}
+    status_value = (new_member.get('status') or 'member').strip()
+
+    chat = upsert_chat(chat_data)
+    if not chat:
+        return JsonResponse({'ok': True})
+
+    if status_value in ('left', 'kicked'):
+        member = mark_member_left(chat, user_data.get('id'), source='chat_member')
+        if member:
+            recompute_after_leave(member)
+    else:
+        member = upsert_member(
+            chat, user_data, status=status_value, source='chat_member'
+        )
+        if member and member.is_active_member and chat.auto_sync and chat.group_id:
+            user = member.site_user or link_membership(member)
+            if user:
+                _sync_user_groups_safe(user, 'chat_member')
+    return JsonResponse({'ok': True})
+
+
+def _handle_chat_join_request(data):
+    update = data.get('chat_join_request') or {}
+    chat = upsert_chat(update.get('chat') or {})
+    user_data = update.get('from') or {}
+    if chat:
+        upsert_member(chat, user_data, status='pending', source='join_request')
+    return JsonResponse({'ok': True})
+
+
+def _handle_group_message(message, chat, chat_id):
+    tg_chat = upsert_chat(chat)
+    if not tg_chat:
+        return JsonResponse({'ok': True})
+
+    for user_data in message.get('new_chat_members') or []:
+        member = upsert_member(tg_chat, user_data, status='member', source='join')
+        if member and tg_chat.auto_sync and tg_chat.group_id:
+            user = member.site_user or link_membership(member)
+            if user:
+                _sync_user_groups_safe(user, 'join')
+
+    left_member = message.get('left_chat_member')
+    if left_member:
+        member = mark_member_left(tg_chat, left_member.get('id'), source='leave')
+        if member:
+            recompute_after_leave(member)
+
+    from_user = message.get('from') or {}
+    if not from_user or from_user.get('is_bot'):
+        return JsonResponse({'ok': True})
+
+    member = upsert_member(
+        tg_chat, from_user, status='member', source='message'
+    )
+    text = (message.get('text') or '').strip()
+    if text:
+        command = text.split()[0].split('@')[0].lower()
+        if command == '/register' and member:
+            _handle_register_command(tg_chat, member, from_user)
+    return JsonResponse({'ok': True})
+
+
+def _handle_register_command(chat, member, from_user):
+    """Guruhda /register: a'zoni yozadi; hisob yaratmaydi, saytga yo'naltiradi."""
+    user = member.site_user or link_membership(member)
+    site_url = _site_login_url()
+    button = (
+        {'inline_keyboard': [[{'text': 'Saytni ochish', 'url': site_url}]]}
+        if site_url else None
+    )
+
+    if not user:
+        send_message(
+            chat.chat_id,
+            "Sayt hisobi topilmadi.\n\nSaytga Telegram orqali kiring, "
+            "keyin guruhda /register ni qayta yuboring.",
+            reply_markup=button,
+        )
+        return
+
+    if chat.group_id and chat.auto_sync:
+        _sync_user_groups_safe(user, 'register')
+        group_name = chat.group.name if chat.group_id else ''
+        send_message(
+            chat.chat_id,
+            f"✅ {member.display_name}, sayt hisobingiz «{group_name}» "
+            "guruhiga biriktirildi.",
+        )
+    else:
+        send_message(
+            chat.chat_id,
+            f"✅ {member.display_name}, ro'yxatga olindingiz. "
+            "Ustoz guruhni bog'lagach, avtomatik biriktirilasiz.",
+        )
 
 
 @api_view(['POST'])
@@ -339,7 +518,30 @@ def webapp_login(request):
     """Telegram Mini App initData orqali bir bosishda kirish."""
     try:
         tg_user = verify_init_data(request.data.get('init_data') or '')
+        device = resolve_device(request)
+        tg_id = int(tg_user['id'])
+        existing = User.objects.filter(telegram_id=tg_id).first()
+        if existing is None and tg_user.get('username'):
+            existing = User.objects.filter(
+                telegram_username__iexact=str(tg_user['username'])[:64],
+                telegram_id__isnull=True,
+            ).first()
+        linked = (
+            device_conflict(device, existing)
+            if existing is not None
+            else new_account_conflict(device)
+        )
+        if linked:
+            return Response(
+                {
+                    'detail': "Bu qurilma boshqa hisobga bog'langan.",
+                    'code': 'device_linked',
+                    'account': account_summary(linked),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         user, token = login_or_create_user(tg_user)
+        bind_device(device, user)
     except TelegramAuthError as exc:
         return Response(
             {'detail': str(exc)},
@@ -384,6 +586,24 @@ def device_poll(request, code):
     if not login_request.approved_at or not login_request.user_id:
         return Response({'status': 'pending'}, status=status.HTTP_202_ACCEPTED)
 
+    user = login_request.user
+    if user.is_blocked:
+        return Response(
+            {'detail': 'Hisobingiz bloklangan.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    device = resolve_device(request)
+    linked = device_conflict(device, user)
+    if linked:
+        return Response(
+            {
+                'detail': "Bu qurilma boshqa hisobga bog'langan.",
+                'code': 'device_linked',
+                'account': account_summary(linked),
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+
     # Atomik "bir marta" himoyasi
     updated = TelegramLoginRequest.objects.filter(
         pk=login_request.pk,
@@ -396,12 +616,8 @@ def device_poll(request, code):
             status=status.HTTP_410_GONE,
         )
 
-    user = login_request.user
-    if user.is_blocked:
-        return Response(
-            {'detail': 'Hisobingiz bloklangan.'},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+    bind_device(device, user)
+    _sync_user_groups_safe(user, 'device_poll')
     from rest_framework.authtoken.models import Token
 
     token, _ = Token.objects.get_or_create(user=user)
