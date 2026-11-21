@@ -2105,6 +2105,13 @@ class LessonsApiTests(APITestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertEqual(detail.data['id'], mock.id)
 
+    def test_roundup_student_cannot_access_mocks(self):
+        for name in ('our_mocks_list', 'cambridge_books', 'cambridge_mocks'):
+            response = self.outsider_client.get(reverse(name))
+            self.assertEqual(response.status_code, 403, name)
+        response = self.student_client.get(reverse('our_mocks_list'))
+        self.assertEqual(response.status_code, 200)
+
     def test_admin_mock_list_includes_cambridge(self):
         CambridgeMock.objects.create(
             skill='listening', series_id=17, test_num=1, title='C17', payload={},

@@ -834,10 +834,27 @@ def speaking_feedback(request):
 # ─────────────────────────────────────────────────────────────────────────────
 #  Our Mock: ustoz qo'shgan testlar (frontend o'qiydi)
 # ─────────────────────────────────────────────────────────────────────────────
+def _mock_blocked(user):
+    """Round Up o'quvchilari mock testlarga kira olmaydi."""
+    if not getattr(user, 'is_authenticated', False):
+        return False
+    if getattr(user, 'role', '') != User.ROLE_STUDENT or not user.group_id:
+        return False
+    return user.group.group_type == UserGroup.GROUP_TYPE_ROUNDUP
+
+
+MOCK_BLOCKED_MESSAGE = 'Mock testlar faqat IELTS guruhlari uchun.'
+
+
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def our_mocks_list(request):
     """Barcha chop etilgan mocklar: [{series, skills, titles}]."""
+    if _mock_blocked(request.user):
+        return Response(
+            {'detail': MOCK_BLOCKED_MESSAGE},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     from .models import MockTest
 
     items = {}
@@ -861,6 +878,11 @@ def our_mocks_list(request):
 @permission_classes([permissions.AllowAny])
 def our_mock_detail(request, series, skill):
     """Bitta mock (skill bo'yicha) — to'liq payload."""
+    if _mock_blocked(request.user):
+        return Response(
+            {'detail': MOCK_BLOCKED_MESSAGE},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     from .models import CambridgeMock, MockTest
 
     skill = 'reading' if str(skill).lower().startswith('read') else 'listening'

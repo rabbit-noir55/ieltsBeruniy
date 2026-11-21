@@ -18,6 +18,7 @@ from .models import (
     LessonPlaylist,
     LessonVideo,
     User,
+    UserGroup,
     VideoComment,
     VideoLike,
 )
@@ -25,6 +26,21 @@ from .models import (
 
 def _is_teacher(user):
     return getattr(user, 'role', '') == User.ROLE_TEACHER
+
+
+def _mock_blocked(user):
+    """Round Up o'quvchilari Cambridge/mock kontentini ko'rmaydi."""
+    return (
+        getattr(user, 'is_authenticated', False)
+        and getattr(user, 'role', '') == User.ROLE_STUDENT
+        and user.group_id
+        and user.group.group_type == UserGroup.GROUP_TYPE_ROUNDUP
+    )
+
+
+MOCK_BLOCKED_RESPONSE = {
+    'detail': 'Mock testlar faqat IELTS guruhlari uchun.'
+}
 
 
 def _group_json(group):
@@ -401,6 +417,8 @@ def resources(request):
 @permission_classes([permissions.AllowAny])
 def cambridge_books_list(request):
     """Ustoz yuklagan Cambridge kitoblari — saytning Cambridge bo'limi uchun."""
+    if _mock_blocked(request.user):
+        return Response(MOCK_BLOCKED_RESPONSE, status=status.HTTP_403_FORBIDDEN)
     books = CambridgeBook.objects.filter(is_published=True).order_by('-series_id')
     items = [
         {
@@ -418,6 +436,8 @@ def cambridge_books_list(request):
 @permission_classes([permissions.AllowAny])
 def cambridge_book_detail(request, series, skill):
     """Kitobning bitta skill payload'i (saytning statik JSON formati)."""
+    if _mock_blocked(request.user):
+        return Response(MOCK_BLOCKED_RESPONSE, status=status.HTTP_403_FORBIDDEN)
     skill = str(skill).lower()
     if skill.startswith('read'):
         skill = 'reading'
@@ -447,6 +467,8 @@ def cambridge_book_detail(request, series, skill):
 @permission_classes([permissions.AllowAny])
 def cambridge_mocks_list(request):
     """Ustoz yuklagan Cambridge mocklari — saytning Cambridge bo'limi uchun."""
+    if _mock_blocked(request.user):
+        return Response(MOCK_BLOCKED_RESPONSE, status=status.HTTP_403_FORBIDDEN)
     rows = (
         CambridgeMock.objects.filter(is_published=True)
         .order_by('series_id', 'test_num', 'skill')
@@ -467,6 +489,8 @@ def cambridge_mocks_list(request):
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def cambridge_mock_detail(request, series, skill):
+    if _mock_blocked(request.user):
+        return Response(MOCK_BLOCKED_RESPONSE, status=status.HTTP_403_FORBIDDEN)
     skill = 'reading' if str(skill).startswith('read') else str(skill)
     queryset = CambridgeMock.objects.filter(
         series_id=series, skill=skill, is_published=True
