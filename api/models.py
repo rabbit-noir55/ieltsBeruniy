@@ -374,6 +374,31 @@ class ToolState(models.Model):
         return f'{self.tool_id}:{self.user_id}:{self.key}'
 
 
+class StudyProfile(models.Model):
+    """Band Booster: o'quv maqsadi, AI reja va diagnostika holati.
+
+    Built-in tool bo'lgani uchun `ToolState` (Tool FK talab qiladi) ishlatilmaydi.
+    """
+
+    user = models.OneToOneField(
+        User, on_delete=models.CASCADE, related_name='study_profile'
+    )
+    target_band = models.FloatField(null=True, blank=True)
+    exam_date = models.DateField(null=True, blank=True)
+    weekly_hours = models.PositiveSmallIntegerField(default=5)
+    focus_skills = models.JSONField(default=list, blank=True)
+    plan = models.JSONField(default=dict, blank=True)
+    plan_generated_at = models.DateTimeField(null=True, blank=True)
+    diagnostic = models.JSONField(default=dict, blank=True)
+    diagnostic_at = models.DateTimeField(null=True, blank=True)
+    task_state = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'StudyProfile: {self.user_id}'
+
+
 class GameRating(models.Model):
     """O'yin uchun yulduzcha (1-5). Bir o'quvchi — bitta baho."""
 
@@ -594,6 +619,7 @@ class AIModel(models.Model):
         ('speaking', 'Speaking feedback'),
         ('tools', 'AI tools'),
         ('mock_extract', 'Mock HTML → JSON'),
+        ('study_plan', 'IELTS study plan'),
     ]
 
     provider = models.ForeignKey(

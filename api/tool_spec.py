@@ -98,6 +98,7 @@ Use `window.parent.postMessage`.
       user:  { id: 12, name: "Tohir A.", group: "G13" },
       tool:  { id: 4, title: "Unit Converter" },
       config: { ...your config... },
+      capabilities: ["state", "context"],
       theme: "dark" | "light",
       locale: "uz"
     }
@@ -140,6 +141,33 @@ Rules:
 - Values must be JSON-serializable and small (keep under 100 KB per key).
 - Always handle `null` (first visit / new user).
 - Save on meaningful changes (debounce), not on every keystroke.
+
+### 5.0 READ-ONLY IELTS CONTEXT (optional capability)
+
+If `og:init.capabilities` contains `"context"`, you may request the student's
+sanitized IELTS summary:
+
+    parent.postMessage({ type: "og:context:get", id: 4 }, "*");
+
+Replies (same `id`):
+
+    { type: "og:context", id: 4, ok: true, v: 1, context: {
+        user:  { id, name, group, group_type, target_band, exam_date },
+        skills: { reading: { attempts, avg_band, best_band, latest_band, trend, parts }, ... },
+        weak: [...],
+        recent: [...],
+        plan_summary: { generated_at, weeks, progress }
+    } }
+
+    { type: "og:context:error", id: 4, ok: false, code: "not_allowed" | "error" }
+
+Rules:
+- Read-only: there is no context write or plan mutation message.
+- If `capabilities` lacks `"context"`, do not request it.
+- No email, phone, per-question answers, or raw result rows are provided.
+- Round Up students and teachers receive `not_allowed`; hide IELTS-only UI
+  in that case.
+- Always handle the error reply gracefully.
 
 ---------------------------------------------------------------------------
 ## 5.1 SITE DESIGN SYSTEM (STRICT — the tool must look like the site)

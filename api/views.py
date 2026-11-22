@@ -30,12 +30,14 @@ from .devices import (
     resolve_device,
 )
 from .telegram_groups import sync_user_groups
+from . import study_analyzer
 from .models import (
     Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup,
     WebAuthnCredential,
 )
 from .serializers import (
     RegisterSerializer,
+    StudyProfileSerializer,
     TestResultSerializer,
     TypingResultSerializer,
     UserSerializer,
@@ -1071,6 +1073,102 @@ def _tool_payload(tool):
         'colors': tool.colors or [],
         'device_type': tool.device_type,
     }
+
+
+def _boost_blocked_response(user):
+    if user.role != User.ROLE_STUDENT or study_analyzer.is_roundup_student(user):
+        return Response(
+            {'detail': study_analyzer.ROUNDUP_BLOCKED_MESSAGE},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return None
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_snapshot(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    return Response(study_analyzer.build_snapshot(request.user))
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_profile(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    profile = study_analyzer.get_profile(request.user)
+    serializer = StudyProfileSerializer(profile, data=request.data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    serializer.save()
+    return Response({'ok': True, 'profile': study_analyzer.profile_payload(profile)})
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_tasks(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    try:
+        result = study_analyzer.toggle_task(
+            request.user,
+            request.data.get('task_id'),
+            bool(request.data.get('done')),
+        )
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'ok': True, **result})
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_diagnostic(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    if request.method == 'GET':
+        skill = (request.query_params.get('skill') or 'reading').strip()
+        try:
+            return Response(study_analyzer.diagnostic_start(request.user, skill))
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        return Response(study_analyzer.diagnostic_submit(request.user, request.data))
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+@throttle_classes([AuthThrottle])
+def boost_plan(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    try:
+        return Response(study_analyzer.generate_plan(request.user))
+    except RuntimeError as exc:
+        return Response(
+            {'detail': str(exc)},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def tools_context(request):
+    if (
+        request.user.role != User.ROLE_STUDENT
+        or study_analyzer.is_roundup_student(request.user)
+    ):
+        return Response(
+            {'detail': 'Tool konteksti bu foydalanuvchi uchun ochiq emas.', 'code': 'not_allowed'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    return Response(study_analyzer.sanitize_context(request.user))
 
 
 @api_view(['GET'])

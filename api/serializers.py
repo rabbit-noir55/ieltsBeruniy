@@ -1,6 +1,8 @@
 from rest_framework import serializers
 
-from .models import TestResult, TypingResult, User, UserGroup
+from django.utils import timezone
+
+from .models import StudyProfile, TestResult, TypingResult, User, UserGroup
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -25,6 +27,43 @@ class RegisterSerializer(serializers.ModelSerializer):
         user.set_password(validated_data['password'])
         user.save()  # save() will auto-generate unique username
         return user
+
+
+class StudyProfileSerializer(serializers.ModelSerializer):
+    """Band Booster maqsad sozlamalari."""
+
+    FOCUS_CHOICES = ('listening', 'reading', 'writing', 'speaking')
+
+    class Meta:
+        model = StudyProfile
+        fields = ['target_band', 'exam_date', 'weekly_hours', 'focus_skills']
+
+    def validate_target_band(self, value):
+        if value is None:
+            return value
+        if value < 4 or value > 9:
+            raise serializers.ValidationError('Band 4.0 va 9.0 orasida bo\'lishi kerak.')
+        if round(value * 2) != value * 2:
+            raise serializers.ValidationError('Band 0.5 qadam bilan kiritiladi.')
+        return value
+
+    def validate_weekly_hours(self, value):
+        if value is not None and not 1 <= value <= 40:
+            raise serializers.ValidationError('Haftalik soat 1–40 orasida bo\'lishi kerak.')
+        return value
+
+    def validate_exam_date(self, value):
+        if value and value < timezone.localdate():
+            raise serializers.ValidationError('Imtihon sanasi o\'tib ketgan bo\'lmasligi kerak.')
+        return value
+
+    def validate_focus_skills(self, value):
+        if not isinstance(value, list):
+            raise serializers.ValidationError('Ro\'yxat bo\'lishi kerak.')
+        clean = [item for item in value if item in self.FOCUS_CHOICES]
+        if len(clean) != len(value):
+            raise serializers.ValidationError('Noto\'g\'ri skill tanlandi.')
+        return clean
 
 
 class UserGroupSerializer(serializers.ModelSerializer):

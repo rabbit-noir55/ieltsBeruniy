@@ -18,6 +18,7 @@ FEATURES = [
     ('speaking', 'Speaking feedback'),
     ('tools', 'AI tools'),
     ('mock_extract', 'Mock HTML → JSON'),
+    ('study_plan', 'IELTS study plan'),
 ]
 
 DEFAULT_PROVIDERS = [

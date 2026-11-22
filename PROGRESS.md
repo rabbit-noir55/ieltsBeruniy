@@ -111,3 +111,13 @@ Qo'lda tuzatilganlar (2026-11-02):
 ## Xulosa
 
 Barcha TASKS.md dagi vazifalar bajarildi. Kod `python manage.py check` va `python manage.py test api --noinput` orqali tekshirildi (38/38 test yashil). Har bir kichik bo'lak alohida commit va push qilindi.
+
+### 2026-11-22 — Band Booster tool
+
+- [x] `StudyProfile` modeli + `0043` additive migratsiya
+- [x] `api/study_analyzer.py`: skill/part tahlili, zaif nuqtalar, diagnostika, AI reja, kvota
+- [x] `/tools/boost/*` endpointlari va `StudyProfileSerializer` validatsiyasi
+- [x] `study_plan` AI feature (gateway + model choices)
+- [x] `/tools/context/` va HTML tool bridge `og:context:get` (read-only)
+- [x] `BoostToolTests` (7 ta) — tahlil, 403, diagnostika, plan, kontekst
+- [ ] Neon'ga `0043` migratsiyasi hali qo'llanmagan (ruxsat bilan)

@@ -20,7 +20,8 @@ from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
     Attendance, CambridgeBook, CambridgeMock, DayOff, Device, ExaminerLink,
-    Game, GroupResource, LessonPlaylist, LessonVideo, ScanEvent, TaskCheck,
+    Game, GroupResource, LessonPlaylist, LessonVideo, MockTest, ScanEvent,
+    TaskCheck,
     TelegramChat, TelegramChatMember, TestResult, Tool, User, UserGroup,
     VideoComment, VideoLike, WebAuthnCredential, Week,
 )
@@ -2731,3 +2732,161 @@ class NameCompletionTests(APITestCase):
         user, _token = login_or_create_user({'id': 911, 'first_name': 'TG'})
         self.assertTrue(user.needs_name)
         self.assertFalse(user.name_confirmed)
+
+
+class BoostToolTests(APITestCase):
+    """Band Booster: tahlil, profil, diagnostika, reja va kontekst."""
+
+    def setUp(self):
+        cache.clear()
+        self.ielts = UserGroup.objects.create(
+            name='Boost IELTS', slug='boost-ielts', group_type='ielts'
+        )
+        self.roundup = UserGroup.objects.create(
+            name='Boost Round', slug='boost-round', group_type='roundup'
+        )
+        self.student = create_test_user(
+            'boost_student@test.com', role=User.ROLE_STUDENT, group=self.ielts
+        )
+        self.outsider = create_test_user(
+            'boost_outsider@test.com', role=User.ROLE_STUDENT
+        )
+        self.round_student = create_test_user(
+            'boost_round@test.com', role=User.ROLE_STUDENT, group=self.roundup
+        )
+        self.client = authed_client(Token.objects.create(user=self.student))
+        self.outsider_client = authed_client(
+            Token.objects.create(user=self.outsider)
+        )
+        self.round_client = authed_client(
+            Token.objects.create(user=self.round_student)
+        )
+
+    def _reading_result(self, part, band, student=None, test=1):
+        return TestResult.objects.create(
+            student=student or self.student, skill='reading',
+            series_id=20, test_num=test, part_num=part,
+            raw_score=part * 8, total_questions=40, band=band,
+        )
+
+    def test_snapshot_aggregates_own_results(self):
+        self._reading_result(1, 6.0)
+        self._reading_result(2, 6.5)
+        TestResult.objects.create(
+            student=self.student, skill='writing', series_id=20,
+            test_num=2, task_part=1, band=6.0,
+        )
+        TestResult.objects.create(
+            student=self.student, skill='writing', series_id=20,
+            test_num=2, task_part=2, band=7.0,
+        )
+        response = self.client.get(reverse('boost_snapshot'))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['skills']['reading']['attempts'], 1)
+        self.assertEqual(response.data['skills']['reading']['best_band'], 6.5)
+        self.assertEqual(response.data['skills']['writing']['best_band'], 6.5)
+        self.assertTrue(response.data['weak'])
+
+    def test_roundup_and_teacher_are_blocked(self):
+        self.assertEqual(
+            self.round_client.get(reverse('boost_snapshot')).status_code, 403
+        )
+        self.assertEqual(
+            self.round_client.post(
+                reverse('boost_plan'), {}, format='json'
+            ).status_code, 403
+        )
+
+    def test_group_less_student_is_allowed(self):
+        response = self.outsider_client.get(reverse('boost_snapshot'))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data['needs_diagnostic'] is None)
+
+    def test_profile_saves_and_validates(self):
+        response = self.client.post(
+            reverse('boost_profile'),
+            {
+                'target_band': 7.5,
+                'weekly_hours': 10,
+                'focus_skills': ['reading', 'listening'],
+                'exam_date': (date.today() + timedelta(days=30)).isoformat(),
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['profile']['target_band'], 7.5)
+        bad = self.client.post(
+            reverse('boost_profile'), {'target_band': 9.5}, format='json'
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_context_has_no_private_fields(self):
+        response = self.client.get(reverse('tools_context'))
+        self.assertEqual(response.status_code, 200)
+        body = json.dumps(response.data)
+        self.assertNotIn('email', body)
+        self.assertNotIn('answers', body)
+        self.assertNotIn('telegram', body)
+
+    def test_diagnostic_start_and_submit(self):
+        MockTest.objects.create(
+            skill='reading', series_id=30, test_num=1, is_published=True,
+            payload={
+                'parts': [{
+                    'part': 1, 'title': 'Part 1',
+                    'passages': ['Short passage'],
+                    'questions': [
+                        {'number': 1, 'type': 'input', 'prompt': 'Name?'},
+                        {'number': 2, 'type': 'single_choice',
+                         'prompt': 'Pick A', 'options': ['A', 'B']},
+                    ],
+                }],
+                'answer_key': {'1': ['Aziz'], '2': ['A']},
+            },
+        )
+        start = self.client.get(reverse('boost_diagnostic') + '?skill=reading')
+        self.assertEqual(start.status_code, 200, start.data)
+        self.assertNotIn('answer_key', json.dumps(start.data))
+        self.assertEqual(start.data['total'], 2)
+        session = start.data['session']
+        submit = self.client.post(
+            reverse('boost_diagnostic'),
+            {
+                **session,
+                'answers': {'1': 'Aziz', '2': 'B'},
+            },
+            format='json',
+        )
+        self.assertEqual(submit.status_code, 200, submit.data)
+        self.assertEqual(submit.data['score'], 1)
+        self.assertEqual(submit.data['total'], 2)
+        self.assertIn('input', submit.data['by_type'])
+
+    @patch('api.study_analyzer.call_ai')
+    def test_plan_generation_and_task_toggle(self, mock_ai):
+        self._reading_result(1, 6.0)
+        mock_ai.return_value = {
+            'success': True,
+            'text': json.dumps({
+                'summary': 'Reja',
+                'weeks': [{
+                    'week': 1, 'goal': 'Reading',
+                    'tasks': [{
+                        'day': 'Dushanba', 'title': 'Reading Part 3',
+                        'minutes': 30, 'type': 'practice',
+                    }],
+                }],
+            }),
+        }
+        response = self.client.post(reverse('boost_plan'), {}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        plan = response.data['plan']
+        self.assertEqual(plan['weeks'][0]['tasks'][0]['id'], 'w1-t1')
+        task_id = plan['weeks'][0]['tasks'][0]['id']
+        toggled = self.client.post(
+            reverse('boost_tasks'),
+            {'task_id': task_id, 'done': True},
+            format='json',
+        )
+        self.assertEqual(toggled.status_code, 200, toggled.data)
+        self.assertEqual(toggled.data['progress'], 100)

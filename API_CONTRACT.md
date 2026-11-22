@@ -300,3 +300,33 @@ boshqa hisobga bog'langan qurilmada **409**:
 `{detail, code: "device_linked", account: {name, email_masked}}` — token
 berilmaydi, yangi hisob yaratilmaydi. Chiqish (logout) qurilma bog'lanishini
 saqlaydi. Ustozlar uchun ham bir xil qoida. Migratsiyalar: `0040`, `0041`, `0042`.
+
+---
+
+## Band Booster (IELTS tahlil va reja tool)
+
+`/tools/boost/*` — o'quvchining o'z `TestResult` natijalari asosida zaif
+skill/part/savol turlarini topadi, diagnostika o'tkazadi va AI haftalik reja
+yaratadi. Faqat `student` va Round Up bo'lmagan guruh (guruhsiz ham) uchun;
+aks holda `403 {"detail": ...}`.
+
+| Endpoint | Method | Javob |
+|---|---|---|
+| `/tools/boost/` | GET | `{profile, skills, weak, recent, diagnostic, plan, task_state, progress, needs_diagnostic}` |
+| `/tools/boost/profile/` | POST | `{target_band?, exam_date?, weekly_hours?, focus_skills?}` → `{ok, profile}` |
+| `/tools/boost/tasks/` | POST | `{task_id, done}` → `{ok, task_state, progress}` |
+| `/tools/boost/diagnostic/?skill=reading\|listening` | GET | `{session, part, total}` (javob kaliti yo'q) |
+| `/tools/boost/diagnostic/` | POST | `{skill, source, series_id, test_num, part_index, answers}` → `{score,total,percent,by_type,wrong}` |
+| `/tools/boost/plan/` | POST | `{plan, cached, generated_at}` — AI feature `study_plan` |
+| `/tools/context/` | GET | HTML tool'lar uchun sanitized kontekst; student + Round Up emas |
+
+- `StudyProfile` modeli (`0043`): target band, exam date, weekly hours, focus,
+  plan, diagnostic, task state.
+- Tahlil: L/R testlari cumulative — test bandi eng katta qator; Writing
+  `task1/3 + task2*2/3`; Speaking o'rtacha. Eski natijalarda savol javoblari
+  yo'q, shuning uchun savol turi tahlili diagnostikadan olinadi.
+- AI reja kuniga 1 marta (Tashkent kuni); mavjud reja `cached: true` bilan
+  qaytariladi. AI xatosi `502`, reja saqlanmaydi va kvota yonmaydi.
+- HTML tool bridge: `og:init.capabilities` ichida `context`; tool
+  `{type:"og:context:get"}` yuboradi, javob `{type:"og:context", context}`.
+  Xato: `og:context:error` (`not_allowed`).
