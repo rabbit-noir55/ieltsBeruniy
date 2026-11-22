@@ -19,7 +19,15 @@ FEATURES = [
     ('tools', 'AI tools'),
     ('mock_extract', 'Mock HTML → JSON'),
     ('study_plan', 'IELTS study plan'),
+    ('study_coach', 'IELTS mistake coach'),
 ]
+
+TIER_ORDER = {'fast': 0, 'balanced': 1, 'smart': 2}
+TIER_FALLBACK = {
+    'fast': ('fast', 'balanced', 'smart'),
+    'balanced': ('balanced', 'fast', 'smart'),
+    'smart': ('smart', 'balanced', 'fast'),
+}
 
 DEFAULT_PROVIDERS = [
     {
@@ -84,7 +92,7 @@ def provider_env_ready(provider):
     return bool(provider_keys(provider))
 
 
-def candidates_for(feature):
+def candidates_for(feature, tier=None):
     models = (
         AIModel.objects.filter(enabled=True, provider__enabled=True)
         .select_related('provider')
@@ -95,14 +103,23 @@ def candidates_for(feature):
         features = model.features or []
         if '*' in features or feature in features:
             out.append(model)
+    if tier in TIER_ORDER:
+        order = TIER_FALLBACK[tier]
+        out.sort(key=lambda model: (
+            order.index(model.tier) if model.tier in order else 99,
+            model.priority,
+            model.id,
+        ))
     return out
 
 
 def log_usage(*, feature, provider, model, success, latency_ms, user=None,
-              tokens_in=0, tokens_out=0, error='', meta=None):
+              tokens_in=0, tokens_out=0, error='', meta=None, tier='', tool=''):
     try:
         AIUsage.objects.create(
             feature=feature,
+            tier=(tier or '')[:10],
+            tool=(tool or '')[:40],
             provider=provider or '',
             model=model or '',
             success=success,
@@ -204,9 +221,10 @@ def _call_gemini_model(model, prompt, temperature, max_tokens,
 
 
 def call_ai(prompt, feature, *, user=None, temperature=None, max_tokens=None,
-            response_schema=None, thinking='low', timeout=180, meta=None):
+            response_schema=None, thinking='low', timeout=180, meta=None,
+            tier='balanced', tool=''):
     """Tanlangan model(lar) orqali AI so'rovi. Natija: dict."""
-    candidates = candidates_for(feature)
+    candidates = candidates_for(feature, tier=tier)
     last_error = 'AI model sozlanmagan.'
 
     for model in candidates:
@@ -234,6 +252,8 @@ def call_ai(prompt, feature, *, user=None, temperature=None, max_tokens=None,
             tokens_out=result.get('tokens_out', 0),
             error='' if result.get('success') else result.get('error', ''),
             meta=meta,
+            tier=tier,
+            tool=tool,
         )
         if result.get('success'):
             return {
@@ -265,6 +285,8 @@ def call_ai(prompt, feature, *, user=None, temperature=None, max_tokens=None,
         tokens_out=legacy.get('tokens_out', 0),
         error='' if legacy.get('success') else legacy.get('error', ''),
         meta=meta,
+        tier=tier,
+        tool=tool,
     )
     if legacy.get('success'):
         return {

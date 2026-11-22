@@ -1,7 +1,10 @@
+import json
+
 from rest_framework import serializers
 
 from django.utils import timezone
 
+from .mock_schema import TYPE_ALIASES
 from .models import StudyProfile, TestResult, TypingResult, User, UserGroup
 
 
@@ -152,6 +155,70 @@ class TestResultSerializer(serializers.ModelSerializer):
             'answers', 'submitted_at', 'updated_at',
         ]
         read_only_fields = ['id', 'submitted_at', 'updated_at']
+
+    @staticmethod
+    def _canonical_type(raw):
+        key = str(raw or '').strip().lower().replace(' ', '_')
+        return TYPE_ALIASES.get(key, TYPE_ALIASES.get(key.replace('-', '_'), 'unknown'))
+
+    def validate(self, attrs):
+        answers = attrs.get('answers')
+        skill = attrs.get('skill') or getattr(self.instance, 'skill', '')
+        if not answers:
+            return attrs
+        if skill in ('writing', 'speaking'):
+            raise serializers.ValidationError(
+                {'answers': 'Writing/Speaking uchun savol javoblari qabul qilinmaydi.'}
+            )
+        if not isinstance(answers, dict):
+            raise serializers.ValidationError({'answers': 'Obyekt bo\'lishi kerak.'})
+        questions = answers.get('questions')
+        if not isinstance(questions, list) or len(questions) > 50:
+            raise serializers.ValidationError(
+                {'answers': 'questions ro\'yxati 1–50 ta bo\'lishi kerak.'}
+            )
+        source = (answers.get('source') or 'unknown').strip()
+        if source not in ('our', 'cambridge', 'static', 'unknown'):
+            source = 'unknown'
+        try:
+            duration = int(answers.get('duration_seconds') or 0)
+        except (TypeError, ValueError):
+            duration = 0
+        clean_questions = []
+        for item in questions:
+            if not isinstance(item, dict):
+                continue
+            try:
+                number = int(item.get('number') or item.get('qid'))
+            except (TypeError, ValueError):
+                continue
+            if number < 1 or number > 100:
+                continue
+            options = item.get('options') if isinstance(item.get('options'), list) else []
+            clean_questions.append({
+                'qid': str(item.get('qid') or number)[:20],
+                'number': number,
+                'type': self._canonical_type(item.get('type')),
+                'prompt': str(item.get('prompt') or '')[:600],
+                'context': str(item.get('context') or '')[:400],
+                'options': [str(option)[:120] for option in options[:8]],
+                'userAns': str(item.get('userAns') or '')[:300],
+                'correctAns': str(item.get('correctAns') or '')[:300],
+                'isCorrect': bool(item.get('isCorrect')),
+            })
+        if not clean_questions:
+            raise serializers.ValidationError({'answers': 'Savollar topilmadi.'})
+        clean = {
+            'v': 1,
+            'source': source,
+            'duration_seconds': max(0, min(duration, 10800)),
+            'part': int(answers.get('part') or 0) or None,
+            'questions': clean_questions,
+        }
+        if len(json.dumps(clean, ensure_ascii=False)) > 30000:
+            raise serializers.ValidationError({'answers': 'Ma\'lumot hajmi juda katta.'})
+        attrs['answers'] = clean
+        return attrs
 
 
 class TypingResultSerializer(serializers.ModelSerializer):

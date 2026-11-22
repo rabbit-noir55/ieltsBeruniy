@@ -19,11 +19,10 @@ from .telegram_auth import login_or_create_user
 from . import webauthn
 from .attendance import distance_m, is_lesson_day
 from .models import (
-    Attendance, CambridgeBook, CambridgeMock, DayOff, Device, ExaminerLink,
-    Game, GroupResource, LessonPlaylist, LessonVideo, MockTest, ScanEvent,
-    TaskCheck,
-    TelegramChat, TelegramChatMember, TestResult, Tool, User, UserGroup,
-    VideoComment, VideoLike, WebAuthnCredential, Week,
+    AIUsage, Attendance, CambridgeBook, CambridgeMock, DayOff, Device,
+    ExaminerLink, Game, GroupResource, LessonPlaylist, LessonVideo, MockTest,
+    ScanEvent, TaskCheck, TelegramChat, TelegramChatMember, TestResult, Tool,
+    User, UserGroup, VideoComment, VideoLike, WebAuthnCredential, Week,
 )
 
 
@@ -2890,3 +2889,144 @@ class BoostToolTests(APITestCase):
         )
         self.assertEqual(toggled.status_code, 200, toggled.data)
         self.assertEqual(toggled.data['progress'], 100)
+
+
+class CoachAndToolAITests(APITestCase):
+    """Savol tahlili, coach cache va tool AI tier/limitlari."""
+
+    def setUp(self):
+        cache.clear()
+        self.group = UserGroup.objects.create(
+            name='Coach IELTS', slug='coach-ielts', group_type='ielts'
+        )
+        self.student = create_test_user(
+            'coach_student@test.com', role=User.ROLE_STUDENT, group=self.group
+        )
+        self.client = authed_client(Token.objects.create(user=self.student))
+
+    def _answer_payload(self):
+        return {
+            'v': 1,
+            'source': 'our',
+            'duration_seconds': 900,
+            'part': 1,
+            'questions': [
+                {
+                    'qid': '1', 'number': 1, 'type': 'single_choice',
+                    'prompt': 'Choose A', 'userAns': 'A',
+                    'correctAns': 'B', 'isCorrect': False,
+                },
+                {
+                    'qid': '2', 'number': 2, 'type': 'input',
+                    'prompt': 'Write a word', 'userAns': 'cat',
+                    'correctAns': 'cat', 'isCorrect': True,
+                },
+                {
+                    'qid': '3', 'number': 3, 'type': 'input',
+                    'prompt': 'Write another', 'userAns': 'dog',
+                    'correctAns': 'bird', 'isCorrect': False,
+                },
+                {
+                    'qid': '4', 'number': 4, 'type': 'input',
+                    'prompt': 'One more', 'userAns': 'x',
+                    'correctAns': 'y', 'isCorrect': False,
+                },
+            ],
+        }
+
+    def test_answers_saved_and_attempt_review(self):
+        response = self.client.post(
+            reverse('result-list'),
+            {
+                'skill': 'reading', 'series_id': 20, 'test_num': 1,
+                'part_num': 1, 'raw_score': 1, 'total_questions': 40,
+                'band': 3.0, 'answers': self._answer_payload(),
+            },
+            format='json',
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        attempt = self.client.get(
+            reverse('boost_attempt')
+            + '?skill=reading&series=20&test=1'
+        )
+        self.assertEqual(attempt.status_code, 200, attempt.data)
+        self.assertTrue(attempt.data['has_details'])
+        self.assertEqual(attempt.data['summary']['wrong'], 3)
+        self.assertEqual(attempt.data['wrong'][0]['correctAns'], 'B')
+
+    @patch('api.study_coach.call_ai')
+    def test_coach_report_cached(self, mock_ai):
+        TestResult.objects.create(
+            student=self.student, skill='reading', series_id=20,
+            test_num=2, part_num=1, raw_score=1, total_questions=40,
+            band=3.0, answers=self._answer_payload(),
+        )
+        mock_ai.return_value = {
+            'success': True,
+            'text': json.dumps({
+                'headline': 'Tahlil',
+                'verdict': 'Part 1 ga e’tibor bering.',
+                'mistakes': [],
+                'patterns': [],
+                'next_actions': [],
+            }),
+        }
+        first = self.client.post(
+            reverse('boost_attempt_coach'),
+            {'skill': 'reading', 'series': 20, 'test': 2},
+            format='json',
+        )
+        self.assertEqual(first.status_code, 200, first.data)
+        self.assertFalse(first.data['cached'])
+        second = self.client.post(
+            reverse('boost_attempt_coach'),
+            {'skill': 'reading', 'series': 20, 'test': 2},
+            format='json',
+        )
+        self.assertEqual(second.status_code, 200, second.data)
+        self.assertTrue(second.data['cached'])
+
+    def test_tool_ai_quota_and_tier(self):
+        tool = Tool.objects.create(
+            title='AI Tool', html_code='<html>tool</html>',
+            config={'ai_tier': 'smart'}, is_active=True,
+        )
+        for _ in range(3):
+            AIUsage.objects.create(
+                user=self.student, feature='tools', tier='smart',
+                tool=f'tool:{tool.id}', success=True,
+            )
+        response = self.client.post(
+            reverse('tools_ai'),
+            {'tool_id': tool.id, 'tier': 'smart', 'prompt': 'Salom'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.data['code'], 'quota_exceeded')
+
+    def test_tool_ai_rejects_unknown_tool(self):
+        response = self.client.post(
+            reverse('tools_ai'),
+            {'tool_key': 'nope', 'prompt': 'Salom'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_ai_tier_candidates(self):
+        from api.ai_gateway import candidates_for
+        from api.models import AIModel, AIProvider
+
+        provider = AIProvider.objects.create(
+            name='P', slug='p-tier', kind=AIProvider.KIND_OPENAI,
+            base_url='https://example.com', enabled=True,
+        )
+        AIModel.objects.create(
+            provider=provider, name='fast', model_id='f', features=['tools'],
+            tier='fast', priority=1,
+        )
+        AIModel.objects.create(
+            provider=provider, name='smart', model_id='s', features=['tools'],
+            tier='smart', priority=2,
+        )
+        ordered = candidates_for('tools', tier='fast')
+        self.assertEqual(ordered[0].tier, 'fast')

@@ -399,6 +399,35 @@ class StudyProfile(models.Model):
         return f'StudyProfile: {self.user_id}'
 
 
+class CoachReport(models.Model):
+    """Bitta mock urinishi uchun AI coach tahlili (kesh)."""
+
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='coach_reports'
+    )
+    skill = models.CharField(max_length=20)
+    series_id = models.PositiveIntegerField()
+    test_num = models.PositiveIntegerField()
+    report = models.JSONField(default=dict, blank=True)
+    source_hash = models.CharField(max_length=64, blank=True, default='')
+    model = models.CharField(max_length=160, blank=True, default='')
+    tier = models.CharField(max_length=10, blank=True, default='smart')
+    generated_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'skill', 'series_id', 'test_num'],
+                name='unique_coach_report_per_test',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.user_id}:{self.skill}:{self.series_id}:{self.test_num}'
+
+
 class GameRating(models.Model):
     """O'yin uchun yulduzcha (1-5). Bir o'quvchi — bitta baho."""
 
@@ -620,6 +649,13 @@ class AIModel(models.Model):
         ('tools', 'AI tools'),
         ('mock_extract', 'Mock HTML → JSON'),
         ('study_plan', 'IELTS study plan'),
+        ('study_coach', 'IELTS mistake coach'),
+    ]
+
+    TIER_CHOICES = [
+        ('fast', 'Fast'),
+        ('balanced', 'Balanced'),
+        ('smart', 'Smart'),
     ]
 
     provider = models.ForeignKey(
@@ -628,6 +664,9 @@ class AIModel(models.Model):
     name = models.CharField(max_length=120)
     model_id = models.CharField(max_length=160)
     features = models.JSONField(default=list, blank=True)
+    tier = models.CharField(
+        max_length=10, choices=TIER_CHOICES, default='balanced', db_index=True
+    )
     priority = models.PositiveIntegerField(default=100)
     enabled = models.BooleanField(default=True)
     max_tokens = models.PositiveIntegerField(default=8192)
@@ -651,6 +690,8 @@ class AIUsage(models.Model):
         related_name='ai_usages',
     )
     feature = models.CharField(max_length=40, db_index=True)
+    tier = models.CharField(max_length=10, blank=True, default='', db_index=True)
+    tool = models.CharField(max_length=40, blank=True, default='', db_index=True)
     provider = models.CharField(max_length=80, blank=True, default='')
     model = models.CharField(max_length=160, blank=True, default='')
     success = models.BooleanField(default=False)

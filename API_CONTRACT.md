@@ -330,3 +330,39 @@ aks holda `403 {"detail": ...}`.
 - HTML tool bridge: `og:init.capabilities` ichida `context`; tool
   `{type:"og:context:get"}` yuboradi, javob `{type:"og:context", context}`.
   Xato: `og:context:error` (`not_allowed`).
+
+---
+
+## Band Booster 2.0 — savol darajasidagi coach
+
+Reading/Listening natijalari endi `TestResult.answers` ichida savol tafsilotlarini
+saqlaydi: `{v, source, duration_seconds, part, questions:[{qid,number,type,
+prompt,context,options,userAns,correctAns,isCorrect}]}` (≤30 KB).
+
+| Endpoint | Method | Javob |
+|---|---|---|
+| `/tools/boost/attempts/` | GET | oxirgi testlar: `{key,skill,band,total,wrong_count,has_details,date}` |
+| `/tools/boost/attempt/?skill=&series=&test=` | GET | `{summary,wrong[],questions[],report,can_generate}` |
+| `/tools/boost/attempt/coach/` | POST | `{skill,series,test,force?}` → AI coach report (smart, 3/kun, cache) |
+| `/tools/boost/sync-local/` | POST | `{items:[{skill,series_id,test_num,part_num,answers}]}` → `{updated,skipped}` |
+| `/tools/boost/diagnostic/` | GET/POST | part olish / javoblar; POST `wrong[]`da `correct`, `correct_answers` (faqat submitdan keyin, 5 start/kun) |
+
+Coach report sxemasi: `headline, verdict, strengths, mistakes[{qid,category,why,fix}],
+patterns[], lost_control[], next_actions[], note`. `CoachReport` modeli keshlaydi
+(`source_hash` o'zgarsa yangilanadi). AI feature: `study_coach`.
+
+## Tool AI tierlari
+
+- `AIModel.tier`: `fast | balanced | smart` (default balanced).
+- `AIUsage.tier/tool` — limit va statistikalar uchun.
+- `call_ai(..., tier=, tool=)`; `candidates_for(feature, tier)` exact tier, keyin
+  `balanced → fast → smart` fallback.
+- `POST /tools/ai/` — `{tool_id|tool_key, tier, prompt, schema?, max_tokens?}`.
+  Custom tool ruxsati `Tool.config.ai_tier`; built-in `boost` smart. Limitlar:
+  prompt ≤12 000, schema ≤12 KB, max_tokens ≤2048; kunlik fast 20 / balanced 10 /
+  smart 3 (successful calls). Javob `{ok,data,text,tier,model,provider}`;
+  xato `{detail, code}`.
+- Bridge: `og:init.capabilities=["state","context","ai"]`, `og:ai:request` →
+  `og:ai:result` / `og:ai:error`. Sandbox tashqi AI'ga chiqmaydi.
+- Admin: `AIModel.tier` formasi, tool `ai_tier` (metadata config + AdminTools),
+  usage `by_tier`/`by_tool`.

@@ -1096,6 +1096,7 @@ def tools(request):
         config = request.data.get('config')
         if not isinstance(config, dict):
             config = meta.get('config') or {}
+        config = {**((tool.config or {}) if tool else {}), **config}
         colors = request.data.get('colors')
         if not isinstance(colors, list):
             colors = meta.get('colors') or []
@@ -1142,6 +1143,7 @@ def tools(request):
             'is_active': t.is_active,
             'order': t.order,
             'device_type': t.device_type,
+            'ai_tier': (t.config or {}).get('ai_tier', 'balanced'),
             'users': t.users,
             'size_kb': max(1, len(t.html_code.encode('utf-8')) // 1024),
             'created_at': t.created_at.strftime('%Y-%m-%d'),
@@ -1882,6 +1884,7 @@ def _model_payload(model):
         'name': model.name,
         'model_id': model.model_id,
         'features': model.features or [],
+        'tier': model.tier,
         'priority': model.priority,
         'enabled': model.enabled,
         'max_tokens': model.max_tokens,
@@ -1984,6 +1987,8 @@ def ai_models(request):
         model.name = name[:120]
         model.model_id = model_key[:160]
         model.features = features
+        tier = (data.get('tier') or 'balanced').strip()
+        model.tier = tier if tier in dict(AIModel.TIER_CHOICES) else 'balanced'
         try:
             model.priority = int(data.get('priority') or 100)
         except (TypeError, ValueError):
@@ -2008,6 +2013,9 @@ def ai_models(request):
             for p in AIProvider.objects.all()
         ],
         'features': [{'code': c, 'label': label} for c, label in FEATURES],
+        'tiers': [
+            {'code': c, 'label': label} for c, label in AIModel.TIER_CHOICES
+        ],
     })
 
 
@@ -2021,7 +2029,7 @@ def ai_usage(request):
     from django.db.models.functions import TruncDate
 
     from .ai_gateway import FEATURES
-    from .models import AIUsage
+    from .models import AIModel, AIUsage
 
     try:
         days = int(request.query_params.get('days') or 7)
@@ -2066,6 +2074,17 @@ def ai_usage(request):
         )
         .order_by('-calls')[:20]
     )
+    by_tier = (
+        qs.values('tier')
+        .annotate(calls=Count('id'), success=Count('id', filter=Q(success=True)))
+        .order_by('-calls')
+    )
+    by_tool = (
+        qs.exclude(tool='')
+        .values('tool')
+        .annotate(calls=Count('id'), success=Count('id', filter=Q(success=True)))
+        .order_by('-calls')[:20]
+    )
     daily = (
         qs.annotate(day=TruncDate('created_at'))
         .values('day')
@@ -2107,6 +2126,14 @@ def ai_usage(request):
             }
             for row in by_model
         ],
+        'by_tier': [
+            {'tier': row['tier'] or '—', 'calls': row['calls'], 'success': row['success']}
+            for row in by_tier
+        ],
+        'by_tool': [
+            {'tool': row['tool'], 'calls': row['calls'], 'success': row['success']}
+            for row in by_tool
+        ],
         'daily': [
             {
                 'date': str(row['day']),
@@ -2120,6 +2147,8 @@ def ai_usage(request):
                 'id': row.id,
                 'created_at': row.created_at.strftime('%Y-%m-%d %H:%M:%S'),
                 'feature': row.feature,
+                'tier': row.tier,
+                'tool': row.tool,
                 'provider': row.provider,
                 'model': row.model,
                 'success': row.success,
@@ -2132,5 +2161,8 @@ def ai_usage(request):
             for row in recent
         ],
         'features': [{'code': c, 'label': label} for c, label in FEATURES],
+        'tiers': [
+            {'code': c, 'label': label} for c, label in AIModel.TIER_CHOICES
+        ],
         'providers': sorted({p for p in AIUsage.objects.values_list('provider', flat=True) if p}),
     })

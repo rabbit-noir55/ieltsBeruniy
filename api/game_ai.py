@@ -21,7 +21,8 @@ DESC_RE = re.compile(
     r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']',
     re.IGNORECASE | re.DOTALL,
 )
-ALLOWED_CONFIG = ('time_limit',)
+ALLOWED_CONFIG = ('time_limit', 'ai_tier')
+AI_TIERS = ('fast', 'balanced', 'smart')
 
 SVG_RE = re.compile(r'<svg[\s\S]*?</svg>', re.IGNORECASE)
 MAX_ICON_BYTES = 12_000
@@ -96,6 +97,11 @@ def parse_game_meta(html):
                 clean = {}
                 for key in ALLOWED_CONFIG:
                     if key in cfg:
+                        if key == 'ai_tier':
+                            tier = str(cfg[key] or '').strip().lower()
+                            if tier in AI_TIERS:
+                                clean[key] = tier
+                            continue
                         try:
                             clean[key] = int(cfg[key])
                         except (TypeError, ValueError):

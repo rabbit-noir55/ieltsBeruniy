@@ -318,11 +318,25 @@ def _candidate_mocks(skill):
 def diagnostic_start(user, skill):
     if skill not in ('reading', 'listening'):
         raise ValueError("Diagnostika faqat Reading/Listening uchun.")
+    from django.core.cache import cache
+
+    day_key = timezone.now().astimezone(TASHKENT_TZ).date().isoformat()
+    limit_key = f'boost-diag:{user.id}:{skill}:{day_key}'
+    try:
+        used = int(cache.get(limit_key) or 0)
+    except (TypeError, ValueError):
+        used = 0
+    if used >= 5:
+        raise ValueError('Bugun uchun diagnostika limiti tugadi.')
     candidates = _candidate_mocks(skill)
     if not candidates:
         raise ValueError('Diagnostika uchun mock test topilmadi.')
 
     source, mock, parts = candidates[0]
+    try:
+        cache.set(limit_key, used + 1, 86400)
+    except Exception:
+        pass
     part_index = 1
     part = parts[0] or {}
     for index, candidate in enumerate(parts, start=1):
@@ -392,6 +406,7 @@ def diagnostic_submit(user, data):
     answers = data.get('answers') or {}
     by_type = {}
     wrong = []
+    correct_answers = {}
     score = 0
     total = 0
 
@@ -416,8 +431,12 @@ def diagnostic_submit(user, data):
                 'number': number,
                 'type': qtype,
                 'prompt': (question.get('prompt') or '')[:300],
+                'context': (question.get('context') or '')[:300],
+                'options': question.get('options') or [],
                 'user': sorted(user_set),
+                'correct': accepted,
             })
+        correct_answers[str(number)] = accepted
 
     for bucket in by_type.values():
         bucket['percent'] = int(round(bucket['correct'] / bucket['total'] * 100)) if bucket['total'] else 0
@@ -447,6 +466,7 @@ def diagnostic_submit(user, data):
         'percent': percent,
         'by_type': by_type,
         'wrong': wrong,
+        'correct_answers': correct_answers,
     }
 
 

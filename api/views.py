@@ -30,10 +30,10 @@ from .devices import (
     resolve_device,
 )
 from .telegram_groups import sync_user_groups
-from . import study_analyzer
+from . import study_analyzer, study_coach
 from .models import (
-    Attendance, ScanEvent, TestResult, TypingResult, User, UserGroup,
-    WebAuthnCredential,
+    AIUsage, Attendance, ScanEvent, TestResult, Tool, TypingResult, User,
+    UserGroup, WebAuthnCredential,
 )
 from .serializers import (
     RegisterSerializer,
@@ -1086,6 +1086,101 @@ def _boost_blocked_response(user):
 
 @api_view(['GET'])
 @permission_classes([permissions.IsAuthenticated])
+def boost_attempts(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    return Response({'attempts': study_coach.list_attempts(request.user)})
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_attempt(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    try:
+        skill = (request.query_params.get('skill') or '').strip()
+        series_id = int(request.query_params.get('series') or 0)
+        test_num = int(request.query_params.get('test') or 0)
+        return Response(study_coach.collect_attempt(
+            request.user, skill, series_id, test_num
+        ))
+    except (TypeError, ValueError) as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_404_NOT_FOUND)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+@throttle_classes([AuthThrottle])
+def boost_attempt_coach(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    try:
+        skill = (request.data.get('skill') or '').strip()
+        series_id = int(request.data.get('series') or 0)
+        test_num = int(request.data.get('test') or 0)
+        result = study_coach.coach_report(
+            request.user, skill, series_id, test_num,
+            force=bool(request.data.get('force')),
+        )
+        return Response(result)
+    except PermissionError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_403_FORBIDDEN)
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except RuntimeError as exc:
+        message = str(exc)
+        code = (
+            status.HTTP_429_TOO_MANY_REQUESTS
+            if 'limit' in message.lower() else status.HTTP_502_BAD_GATEWAY
+        )
+        return Response({'detail': message}, status=code)
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+def boost_sync_local(request):
+    blocked = _boost_blocked_response(request.user)
+    if blocked:
+        return blocked
+    items = request.data.get('items')
+    if not isinstance(items, list) or len(items) > 50:
+        return Response(
+            {'detail': 'items ro\'yxati 1–50 ta bo\'lishi kerak.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    updated = 0
+    skipped = 0
+    for item in items:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        result = TestResult.objects.filter(
+            student=request.user,
+            skill=item.get('skill'),
+            series_id=item.get('series_id'),
+            test_num=item.get('test_num'),
+            part_num=item.get('part_num'),
+        ).first()
+        if not result or result.answers:
+            skipped += 1
+            continue
+        serializer = TestResultSerializer(
+            result, data={'answers': item.get('answers')}, partial=True
+        )
+        if serializer.is_valid():
+            result.answers = serializer.validated_data['answers']
+            result.save(update_fields=['answers', 'updated_at'])
+            updated += 1
+        else:
+            skipped += 1
+    return Response({'updated': updated, 'skipped': skipped})
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
 def boost_snapshot(request):
     blocked = _boost_blocked_response(request.user)
     if blocked:
@@ -1169,6 +1264,128 @@ def tools_context(request):
             status=status.HTTP_403_FORBIDDEN,
         )
     return Response(study_analyzer.sanitize_context(request.user))
+
+
+TOOL_AI_LIMITS = {'fast': 20, 'balanced': 10, 'smart': 3}
+TOOL_AI_RANK = {'fast': 0, 'balanced': 1, 'smart': 2}
+TOOL_AI_BUILTINS = {'boost': {'tier': 'smart'}}
+
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+@throttle_classes([AuthThrottle])
+def tools_ai(request):
+    """Tool sandbox uchun AI chaqiruvi. Modelni backend tier bo'yicha tanlaydi."""
+    from .gemini import parse_json_response
+
+    tool = None
+    tool_key = (request.data.get('tool_key') or '').strip()
+    tool_id = request.data.get('tool_id')
+    if tool_id:
+        tool = Tool.objects.filter(pk=tool_id, is_active=True).first()
+        if not tool:
+            return Response(
+                {'detail': 'Tool topilmadi.', 'code': 'not_allowed'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        tool_ref = f'tool:{tool.id}'
+        allowed_tier = (tool.config or {}).get('ai_tier') or 'balanced'
+    elif tool_key:
+        if tool_key not in TOOL_AI_BUILTINS:
+            return Response(
+                {'detail': 'Tool topilmadi.', 'code': 'not_allowed'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        tool_ref = tool_key[:40]
+        allowed_tier = TOOL_AI_BUILTINS[tool_key]['tier']
+    else:
+        return Response(
+            {'detail': 'tool_id yoki tool_key kerak.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if allowed_tier not in TOOL_AI_RANK:
+        allowed_tier = 'balanced'
+    requested = (request.data.get('tier') or allowed_tier).strip()
+    if requested not in TOOL_AI_RANK:
+        requested = allowed_tier
+    effective_tier = (
+        requested
+        if TOOL_AI_RANK[requested] <= TOOL_AI_RANK[allowed_tier]
+        else allowed_tier
+    )
+
+    prompt = request.data.get('prompt')
+    if not isinstance(prompt, str) or not prompt.strip():
+        return Response(
+            {'detail': 'prompt kerak.'}, status=status.HTTP_400_BAD_REQUEST
+        )
+    if len(prompt) > 12000:
+        return Response(
+            {'detail': 'prompt juda uzun (12 000 belgidan oshmasin).'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    schema = request.data.get('schema')
+    if schema is not None:
+        if not isinstance(schema, dict) or len(json.dumps(schema)) > 12000:
+            return Response(
+                {'detail': 'schema noto\'g\'ri yoki juda katta.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+    try:
+        max_tokens = min(2048, max(64, int(request.data.get('max_tokens') or 1200)))
+    except (TypeError, ValueError):
+        max_tokens = 1200
+
+    day_start, day_end = tashkent_day_bounds()
+    used = AIUsage.objects.filter(
+        user=request.user,
+        feature='tools',
+        tool=tool_ref,
+        tier=effective_tier,
+        success=True,
+        created_at__gte=day_start,
+        created_at__lte=day_end,
+    ).count()
+    limit = TOOL_AI_LIMITS.get(effective_tier, 10)
+    if used >= limit:
+        resets = day_end.astimezone(TASHKENT_TZ)
+        return Response(
+            {
+                'detail': f'Bugun uchun {effective_tier} AI limiti tugadi.',
+                'code': 'quota_exceeded',
+                'resets_at': resets.isoformat(),
+            },
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
+
+    from .ai_gateway import call_ai
+
+    result = call_ai(
+        prompt,
+        'tools',
+        user=request.user,
+        tier=effective_tier,
+        tool=tool_ref,
+        max_tokens=max_tokens,
+        response_schema=schema,
+        timeout=120,
+        meta={'tool_key': tool_key, 'tool_id': tool.id if tool else None},
+    )
+    if not result.get('success'):
+        return Response(
+            {'detail': result.get('error') or 'AI javob bermadi.', 'code': 'ai_error'},
+            status=status.HTTP_502_BAD_GATEWAY,
+        )
+    data = parse_json_response(result.get('text') or '') if schema else None
+    return Response({
+        'ok': True,
+        'data': data,
+        'text': result.get('text') or '',
+        'tier': effective_tier,
+        'model': result.get('model') or '',
+        'provider': result.get('provider') or '',
+    })
 
 
 @api_view(['GET'])

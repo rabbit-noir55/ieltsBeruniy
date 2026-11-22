@@ -61,6 +61,7 @@ Rules:
 - `colors` — 2 to 4 hex colors from the tool's palette (used as the card
   backdrop).
 - `config` — free-form; the platform passes it back in `og:init.config`.
+  Use `"ai_tier": "fast" | "balanced" | "smart"` if the tool uses AI.
 - The teacher fills nothing manually — everything comes from this block.
 
 ---------------------------------------------------------------------------
@@ -98,7 +99,8 @@ Use `window.parent.postMessage`.
       user:  { id: 12, name: "Tohir A.", group: "G13" },
       tool:  { id: 4, title: "Unit Converter" },
       config: { ...your config... },
-      capabilities: ["state", "context"],
+      capabilities: ["state", "context", "ai"],
+      ai: { "tiers": ["fast", "balanced", "smart"], "default_tier": "balanced" },
       theme: "dark" | "light",
       locale: "uz"
     }
@@ -168,6 +170,46 @@ Rules:
 - Round Up students and teachers receive `not_allowed`; hide IELTS-only UI
   in that case.
 - Always handle the error reply gracefully.
+
+### 5.1 AI (optional capability)
+
+If `og:init.capabilities` contains `"ai"`, the tool may ask the platform to run
+an AI model. The tool developer chooses a tier in metadata (`config.ai_tier`):
+`fast` (quick/cheap), `balanced` (default), `smart` (strongest/slowest).
+The backend chooses the actual provider/model; never assume a model name.
+
+Request:
+
+    parent.postMessage({
+      type: "og:ai:request",
+      id: 7,
+      tier: "balanced",
+      prompt: "Your instruction...",
+      schema: { type: "object", ... },   // optional JSON schema
+      max_tokens: 800                    // optional, <= 2048
+    }, "*");
+
+Result:
+
+    { type: "og:ai:result", id: 7, ok: true,
+      data: {...} | null, text: "...", tier: "balanced", model: "..." }
+
+Error:
+
+    { type: "og:ai:error", id: 7, ok: false,
+      code: "quota_exceeded" | "not_allowed" | "invalid_request" | "ai_error",
+      detail: "..." }
+
+Rules:
+- Prompt <= 12 000 characters; schema <= 12 KB; one request at a time.
+- Requesting a tier above `config.ai_tier` is downgraded by the platform.
+- Daily limits: fast 20, balanced 10, smart 3 per user/tool. Handle
+  `quota_exceeded`; show the reset time if provided.
+- AI output is advisory: validate it, never execute it, and never use it as a
+  source of official IELTS band or correct answers.
+- Do not send passwords, tokens, email addresses, phone numbers, or other PII
+  in prompts. Do not ask for a specific model/provider.
+- No direct network calls: the sandbox has `connect-src 'none'`.
 
 ---------------------------------------------------------------------------
 ## 5.1 SITE DESIGN SYSTEM (STRICT — the tool must look like the site)

@@ -121,3 +121,16 @@ Barcha TASKS.md dagi vazifalar bajarildi. Kod `python manage.py check` va `pytho
 - [x] `/tools/context/` va HTML tool bridge `og:context:get` (read-only)
 - [x] `BoostToolTests` (7 ta) — tahlil, 403, diagnostika, plan, kontekst
 - [ ] Neon'ga `0043` migratsiyasi hali qo'llanmagan (ruxsat bilan)
+
+### 2026-11-22 — Band Booster 2.0 va tool AI tierlari
+
+- [x] Savol tafsilotlari `TestResult.answers`ga (source/duration/type/prompt/options)
+- [x] `study_coach.py`: attempt summary, xato klasterlari, pacing, AI coach report,
+      `CoachReport` kesh, 3 smart report/kun
+- [x] `/tools/boost/attempts/`, `/attempt/`, `/attempt/coach/`, `/sync-local/`
+- [x] Diagnostika review: to'g'ri javoblar, 5 start/kun limit
+- [x] `AIModel.tier` + `AIUsage.tier/tool`; gateway tier fallback
+- [x] `/tools/ai/` endpoint, tool config `ai_tier`, `og:ai` bridge, limitlar 20/10/3
+- [x] Admin AI model tier + tool AI tier formasi
+- [x] `CoachAndToolAITests` (5) — 176 test OK
+- [ ] Neon migratsiyasi `0044` qo'llandi; deploy hali qilinmagan
