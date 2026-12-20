@@ -362,3 +362,78 @@ def my_students(request):
         ],
         'is_teacher': is_teacher,
     })
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+def league_table(request):
+    """Guruhning Competition Excel/Google Sheet jadvali.
+
+    O'quvchi o'z guruhining jadvalini ko'radi. Ustoz `?group=<id>` bilan
+    istalgan guruhni tanlashi mumkin. Admin guruh sozlamasida kiritgan
+    `competition_url` Google Sheets havolasi CSV sifatida o'qiladi.
+    """
+    from .league_sheet import fetch_league_table
+    from .models import UserGroup
+
+    user = request.user
+    is_teacher = user.role == User.ROLE_TEACHER
+    groups_meta = None
+    group = None
+
+    if is_teacher:
+        all_groups = list(UserGroup.objects.order_by('name'))
+        groups_meta = [
+            {
+                'id': g.id,
+                'name': g.name,
+                'has_table': bool(g.competition_url),
+            }
+            for g in all_groups
+        ]
+        group_id = request.query_params.get('group')
+        if group_id:
+            try:
+                group = UserGroup.objects.filter(pk=int(group_id)).first()
+            except (TypeError, ValueError):
+                group = None
+        if group is None and getattr(user, 'group_id', None):
+            group = user.group
+        if group is None:
+            group = next((g for g in all_groups if g.competition_url), None)
+    else:
+        group = user.group
+
+    if group is None:
+        return Response({
+            'configured': False,
+            'group': None,
+            'groups': groups_meta,
+            'message': "Siz guruhga biriktirilmagansiz.",
+        })
+
+    group_meta = {'id': group.id, 'name': group.name, 'has_table': bool(group.competition_url)}
+    if not group.competition_url:
+        return Response({
+            'configured': False,
+            'group': group_meta,
+            'groups': groups_meta,
+            'message': "Bu guruh uchun Competition jadvali hali kiritilmagan.",
+        })
+
+    try:
+        table = fetch_league_table(group.competition_url)
+    except ValueError as exc:
+        return Response({
+            'configured': True,
+            'group': group_meta,
+            'groups': groups_meta,
+            'error': str(exc),
+        })
+
+    table.update({
+        'configured': True,
+        'group': group_meta,
+        'groups': groups_meta,
+    })
+    return Response(table)

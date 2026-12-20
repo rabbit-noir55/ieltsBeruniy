@@ -212,6 +212,78 @@ def student_action(request, student_id):
     )
 
 
+
+@api_view(['POST'])
+@permission_classes([permissions.IsAuthenticated])
+@teacher_only
+def student_bulk_action(request):
+    """Tanlangan bir nechta o'quvchilar uchun ommaviy amal."""
+    action = (request.data.get('action') or '').strip()
+    raw_ids = request.data.get('ids')
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return Response(
+            {'detail': "O'quvchilar tanlanmagan."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    students = User.objects.filter(pk__in=raw_ids, role=User.ROLE_STUDENT)
+    if not students.exists():
+        return Response(
+            {'detail': "O'quvchilar topilmadi."},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+    if action == 'group':
+        group_id = request.data.get('group')
+        group = UserGroup.objects.filter(pk=group_id).first() if group_id else None
+        if group_id and group is None:
+            return Response(
+                {'detail': "Guruh topilmadi."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        updated = students.update(group=group)
+        return Response({
+            'ok': True,
+            'updated': updated,
+            'group': group.name if group else '',
+        })
+    if action in ('block', 'unblock'):
+        updated = students.update(is_blocked=(action == 'block'))
+        return Response({'ok': True, 'updated': updated, 'is_blocked': action == 'block'})
+    if action == 'delete':
+        deleted = students.count()
+        students.delete()
+        return Response({'ok': True, 'deleted': deleted})
+    return Response(
+        {'detail': 'Notogri amal.'},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
+@api_view(['GET'])
+@permission_classes([permissions.IsAuthenticated])
+@teacher_only
+def group_league_preview(request):
+    """Guruh Competition jadvali havolasini tekshirish (admin formasi uchun)."""
+    from .league_sheet import fetch_league_table
+
+    url = (request.query_params.get('url') or '').strip()
+    if not url:
+        return Response(
+            {'detail': "Jadval havolasini kiriting."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        table = fetch_league_table(url)
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({
+        'title': table.get('title') or '',
+        'subtitle': table.get('subtitle') or '',
+        'weeks': len(table.get('weeks') or []),
+        'rows': len(table.get('rows') or []),
+        'columns': len(table.get('columns') or []),
+    })
+
+
 # ── Guruhlar ─────────────────────────────────────────────────────────────────
 
 
@@ -240,6 +312,7 @@ def groups(request):
         group.schedule_type = data.get('schedule_type') or ''
         group.schedule_time = data.get('schedule_time') or None
         group.description = (data.get('description') or '')[:500]
+        group.competition_url = (data.get('competition_url') or '').strip()[:500]
         try:
             group.save()
         except Exception:
@@ -282,6 +355,7 @@ def groups(request):
                 'schedule_type': g.schedule_type,
                 'schedule_time': g.schedule_time.strftime('%H:%M') if g.schedule_time else '',
                 'description': g.description,
+                'competition_url': g.competition_url,
                 'users': g.user_count,
                 'telegram_chats': [
                     {
