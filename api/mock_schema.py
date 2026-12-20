@@ -204,14 +204,25 @@ def _normalize_question(raw):
             context = "\n".join(items)
     context = str(context or "").strip()
 
+    raw_inputs = q.get("inputs")
+    inputs = []
+    if isinstance(raw_inputs, list):
+        for inp in raw_inputs:
+            if isinstance(inp, dict):
+                num = _to_int(inp.get("number") or str(inp.get("id") or "").replace("q", ""))
+                item_inp = dict(inp)
+                if num is not None:
+                    item_inp["number"] = num
+                inputs.append(item_inp)
     item = {
         "number": start,
         "type": qtype,
         "prompt": str(q.get("prompt") or "").strip(),
         "context": context,
         "instruction": str(q.get("instruction") or "").strip(),
+        "constraint": str(q.get("constraint") or "").strip(),
         "options": options,
-        "inputs": [],
+        "inputs": inputs,
     }
     if start is not None and end is not None and end > start:
         item["number_range"] = [start, end]
